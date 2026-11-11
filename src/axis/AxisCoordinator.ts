@@ -141,6 +141,14 @@ export class AxisCoordinator {
           for (const v of stackPos.get(key)!.values()) yMax = Math.max(yMax, v, 0);
           for (const v of stackNeg.get(key)!.values()) yMin = Math.min(yMin, v, 0);
         }
+        // Stacks grow from the zero baseline. An all-positive stack has no
+        // negative sums, so without this yMin stayed Infinity and, when the
+        // user set yAxis.min (which skips the zero-base widening below), the
+        // domain was never computed and the axis fell back to 0..1.
+        if (stackPos.size > 0) {
+          yMin = Math.min(yMin, 0);
+          yMax = Math.max(yMax, 0);
+        }
       }
 
       const hasZeroBaseSeries = relatedConfigs.some(cfg => ZERO_BASE_TYPES.has(cfg._internalType));
