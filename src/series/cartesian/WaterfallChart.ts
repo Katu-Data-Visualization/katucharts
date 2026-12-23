@@ -6,8 +6,9 @@
 
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries, brightenColor, resolveDashArray, staggerDelay } from '../BaseSeries';
+import { BaseSeries, brightenColor, resolveDashArray, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
+import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from './pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -37,7 +38,7 @@ export class WaterfallChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const color = this.getColor();
     const data = this.data;
     const animate = this.context.animate;
@@ -50,6 +51,7 @@ export class WaterfallChart extends BaseSeries {
       .data(this.processed)
       .join('rect')
       .attr('class', 'katucharts-waterfall-bar')
+      .attr('transform', inverted ? INVERTED_TRANSFORM : null)
       .attr('x', d => xAxis.getPixelForValue(d.x ?? 0) + barOffset)
       .attr('width', barWidth)
       .attr('rx', resolveBorderRadius(this.config.borderRadius))
@@ -80,19 +82,15 @@ export class WaterfallChart extends BaseSeries {
     this.attachBarEvents(bars);
     this.renderConnectors(barWidth, barOffset, !!animate);
 
-    this.renderDataLabels(
-      this.processed,
-      (d) => xAxis.getPixelForValue(d.x ?? 0) + barOffset + barWidth / 2,
-      (d: any) => yAxis.getPixelForValue(d._end)
-    );
+    this.renderBarLabels(barWidth, barOffset);
 
     if (animate) {
-      this.emitAfterAnimate(entryDuration + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDuration + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
   animateUpdate(duration: number): void {
-    const { xAxis, yAxis } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const color = this.getColor();
     const { barWidth, barOffset } = this.computeBarGeometry();
 
@@ -105,6 +103,7 @@ export class WaterfallChart extends BaseSeries {
 
     const enter = bars.enter().append('rect')
       .attr('class', 'katucharts-waterfall-bar')
+      .attr('transform', inverted ? INVERTED_TRANSFORM : null)
       .attr('rx', resolveBorderRadius(this.config.borderRadius))
       .attr('stroke', this.config.borderColor || 'none')
       .attr('stroke-width', this.config.borderWidth ?? 0)
@@ -127,10 +126,23 @@ export class WaterfallChart extends BaseSeries {
     this.renderConnectors(barWidth, barOffset, false);
     this.attachBarEvents(this.group.selectAll('.katucharts-waterfall-bar'));
 
+    this.renderBarLabels(barWidth, barOffset);
+  }
+
+  private renderBarLabels(barWidth: number, barOffset: number): void {
+    const { xAxis, yAxis, inverted, plotArea } = this.context;
+    const center = (d: PointOptions): number => xAxis.getPixelForValue(d.x ?? 0) + barOffset + barWidth / 2;
+    const end = (d: PointOptions): number => yAxis.getPixelForValue((d as ProcessedWaterfallPoint)._end);
+    if (!inverted) {
+      this.renderDataLabels(this.processed, center, end);
+      return;
+    }
     this.renderDataLabels(
-      this.processed,
-      (d) => xAxis.getPixelForValue(d.x ?? 0) + barOffset + barWidth / 2,
-      (d: any) => yAxis.getPixelForValue(d._end)
+      this.processed, end, center,
+      (d, _i, textWidth) => (end(d) + 6 + textWidth <= plotArea.width
+        ? { x: end(d) + 6, anchor: 'start' }
+        : { x: end(d) - 6, anchor: 'end' }),
+      0
     );
   }
 
@@ -159,7 +171,8 @@ export class WaterfallChart extends BaseSeries {
         cumulative += value;
       }
 
-      return { ...d, _start: start, _end: end, _isTotal: isTotal, _isIntermediate: isIntermediate };
+      /** A sum carries no y of its own: give the drawn copy one for its label and tooltip. */
+      return { ...d, ...(isTotal ? { y: end - start } : {}), _start: start, _end: end, _isTotal: isTotal, _isIntermediate: isIntermediate };
     });
   }
 
@@ -178,9 +191,11 @@ export class WaterfallChart extends BaseSeries {
     return this.config.negativeColor || '#f15c80';
   }
 
+  getPointRange(): number | undefined {
+    return this.config.pointRange || closestPointRange(this.data);
+  }
+
   private computeBarGeometry() {
-    const { xAxis, plotArea } = this.context;
-    const data = this.data;
     const totalInGroup = (this.config.grouping !== false) ? (this.context.totalSeriesOfType || 1) : 1;
     const indexInGroup = (this.config.grouping !== false) ? (this.context.indexInType || 0) : 0;
     const groupPadding = this.config.groupPadding ?? 0.2;
@@ -190,7 +205,7 @@ export class WaterfallChart extends BaseSeries {
     if (this.config.pointWidth !== undefined) {
       groupWidth = this.config.pointWidth * totalInGroup * 1.5;
     } else {
-      groupWidth = plotArea.width / Math.max(data.length, 1);
+      groupWidth = pointSlotWidth(this.context, this.data, this.config.pointRange);
     }
 
     let barWidth: number;
@@ -211,7 +226,7 @@ export class WaterfallChart extends BaseSeries {
   }
 
   private renderConnectors(barWidth: number, barOffset: number, animate: boolean): void {
-    const { xAxis, yAxis } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const connectorColor = this.config.lineColor || '#999';
     const connectorWidth = this.config.lineWidth ?? 1;
     const connectorDash = resolveDashArray(this.config.dashStyle || 'Dot');
@@ -220,10 +235,11 @@ export class WaterfallChart extends BaseSeries {
       .data(this.processed.slice(0, -1))
       .join('line')
       .attr('class', 'katucharts-waterfall-connector')
+      .attr('transform', inverted ? INVERTED_TRANSFORM : null)
       .attr('x1', (d: ProcessedWaterfallPoint) => xAxis.getPixelForValue(d.x ?? 0) + barOffset + barWidth)
       .attr('x2', (d: ProcessedWaterfallPoint, i: number) => xAxis.getPixelForValue(this.processed[i + 1].x ?? 0) + barOffset)
       .attr('y1', (d: ProcessedWaterfallPoint) => yAxis.getPixelForValue(d._end))
-      .attr('y2', (d: ProcessedWaterfallPoint, i: number) => yAxis.getPixelForValue(this.processed[i + 1]._start))
+      .attr('y2', (d: ProcessedWaterfallPoint) => yAxis.getPixelForValue(d._end))
       .attr('stroke', connectorColor)
       .attr('stroke-width', connectorWidth)
       .attr('stroke-dasharray', connectorDash);
@@ -231,7 +247,7 @@ export class WaterfallChart extends BaseSeries {
     if (animate) {
       connectors.attr('opacity', 0)
         .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-        .delay((_: any, i: number) => ENTRY_DURATION + i * ENTRY_STAGGER_PER_ITEM)
+        .delay((_: any, i: number) => staggerDelay(i, ENTRY_DURATION, ENTRY_STAGGER_PER_ITEM, this.processed.length))
         .attr('opacity', 1);
     }
   }
@@ -239,7 +255,7 @@ export class WaterfallChart extends BaseSeries {
   private attachBarEvents(bars: any): void {
     if (this.config.enableMouseTracking === false) return;
 
-    const { xAxis, yAxis } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const processed = this.processed;
 
     bars
@@ -254,13 +270,13 @@ export class WaterfallChart extends BaseSeries {
           .style('fill', brightenColor(origFill, 0.15));
 
         const idx = processed.indexOf(d);
+        const along = xAxis.getPixelForValue(d.x ?? 0);
+        const across = yAxis.getPixelForValue(d._end);
         this.context.events.emit('point:mouseover', {
           point: d, index: idx, series: this, event,
-          plotX: xAxis.getPixelForValue(d.x ?? 0),
-          plotY: yAxis.getPixelForValue(d._end),
+          plotX: inverted ? across : along,
+          plotY: inverted ? along : across,
         });
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: ProcessedWaterfallPoint) => {
         const target = event.currentTarget as SVGRectElement;
@@ -271,8 +287,6 @@ export class WaterfallChart extends BaseSeries {
 
         const idx = processed.indexOf(d);
         this.context.events.emit('point:mouseout', { point: d, index: idx, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: ProcessedWaterfallPoint) => {
         const idx = processed.indexOf(d);

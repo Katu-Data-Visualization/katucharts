@@ -4,6 +4,37 @@
 
 import { LicenseManager } from '../license/LicenseManager';
 import { escapeHtml, escapeCsvCell } from '../utils/format';
+import type { ExportingOptions } from '../types/options';
+
+/** A point as the tables read it: `name` or `x` tells its row, `category` is how `x` is shown. */
+export interface ExportPoint {
+  x?: any;
+  y?: any;
+  name?: string;
+  category?: string | number;
+  [valueKey: string]: any;
+}
+
+export interface ExportSeries {
+  name: string;
+  data: ExportPoint[];
+  /** Point fields to export, one column each. Defaults to `y`. */
+  valueKeys?: string[];
+}
+
+interface TableRow {
+  cells: any[];
+  name?: string;
+  category?: string | number;
+  /** The last series that put a point here. */
+  filledBy?: ExportSeries;
+}
+
+export type CSVOptions = NonNullable<ExportingOptions['csv']>;
+
+const DEFAULT_VALUE_KEYS = ['y'];
+
+declare const __webpack_require__: unknown;
 
 export class ExportModule {
   private static readonly INLINE_PROPS = [
@@ -156,18 +187,30 @@ export class ExportModule {
   }
 
   private static readonly JSPDF_CDN_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
+  private static readonly JSPDF_CDN_INTEGRITY = 'sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/';
   private static jsPDFLoader: Promise<any> | null = null;
+  private static injectedJsPDF: any = null;
+
+  /**
+   * Supplies the `jsPDF` constructor used by PDF export, taking precedence over
+   * every other source. Pass `null` to go back to automatic resolution.
+   */
+  static setJsPDF(jsPDF: any): void {
+    ExportModule.injectedJsPDF = jsPDF;
+  }
 
   /**
    * Resolve the `jsPDF` constructor across every runtime the library ships to.
-   * Tries, in order: a `jspdf` global already on the page (UMD consumers who
-   * loaded it themselves), the bundler-resolved module (consumers who ran
-   * `npm install jspdf`), and finally the UMD build from a CDN. The CDN fallback
+   * Tries, in order: the constructor given to `setJsPDF`, a `jspdf` global
+   * already on the page (UMD consumers who loaded it themselves), the
+   * bundler-resolved module (consumers who ran `npm install jspdf`), and finally
+   * the pinned UMD build from a CDN. The CDN fallback
    * is what makes PDF export work in the plain-browser UMD build and in setups
    * where `jspdf` was never installed — a bare `import('jspdf')` can't resolve
    * without a bundler, so it always failed there before.
    */
   private static loadJsPDF(): Promise<any> {
+    if (ExportModule.injectedJsPDF) return Promise.resolve(ExportModule.injectedJsPDF);
     if (ExportModule.jsPDFLoader) return ExportModule.jsPDFLoader;
 
     ExportModule.jsPDFLoader = (async () => {
@@ -179,16 +222,23 @@ export class ExportModule {
       const existing = fromGlobal();
       if (existing) return existing;
 
-      try {
-        // @ts-expect-error optional peer dependency
-        const mod = await import(/* @vite-ignore */ 'jspdf');
-        const ctor = mod.jsPDF ?? mod.default?.jsPDF ?? mod.default;
-        if (typeof ctor === 'function') return ctor;
-      } catch {
-        /* not installed or unresolvable at runtime (e.g. UMD/CDN) — try the CDN */
+      /**
+       * webpack reports a missing `import()` target as a build error even inside
+       * try/catch, and folds this test at build time so it never looks for the
+       * optional package. Its users hand the constructor over with `setJsPDF`.
+       */
+      if (typeof __webpack_require__ !== 'function') {
+        try {
+          // @ts-ignore optional peer dependency
+          const mod = await import('jspdf');
+          const ctor = mod.jsPDF ?? mod.default?.jsPDF ?? mod.default;
+          if (typeof ctor === 'function') return ctor;
+        } catch {
+          /* not installed or unresolvable at runtime (e.g. UMD/CDN) — try the CDN */
+        }
       }
 
-      await ExportModule.injectScript(ExportModule.JSPDF_CDN_URL);
+      await ExportModule.injectScript(ExportModule.JSPDF_CDN_URL, ExportModule.JSPDF_CDN_INTEGRITY);
       const fromCdn = fromGlobal();
       if (fromCdn) return fromCdn;
 
@@ -202,9 +252,11 @@ export class ExportModule {
   }
 
   /** Inject a `<script>` once and resolve when it loads. */
-  private static injectScript(src: string): Promise<void> {
+  private static injectScript(src: string, integrity: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const script = document.createElement('script');
+      script.integrity = integrity;
+      script.crossOrigin = 'anonymous';
       script.src = src;
       script.async = true;
       script.onload = () => resolve();
@@ -218,7 +270,7 @@ export class ExportModule {
     try {
       jsPDF = await ExportModule.loadJsPDF();
     } catch {
-      console.warn('KatuCharts: jspdf could not be loaded. Install it with `npm install jspdf`, expose it as a global, or allow the CDN fallback to enable PDF export.');
+      console.warn('KatuCharts: jspdf could not be loaded. Install it with `npm install jspdf`, pass it to `ExportModule.setJsPDF`, expose it as a global, or allow the CDN fallback to enable PDF export.');
       return;
     }
 
@@ -268,149 +320,112 @@ export class ExportModule {
     }, 250);
   }
 
-  static exportCSV(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
-    filename: string = 'chart',
-    csvOptions?: {
-      columnHeaderFormatter?: (item: any, key?: string, keyLength?: number) => string | false;
-      dateFormat?: string;
-      itemDelimiter?: string;
-      lineDelimiter?: string;
-      decimalPoint?: string;
-    }
-  ): void {
-    const delimiter = csvOptions?.itemDelimiter ?? ',';
-    const lineDelimiter = csvOptions?.lineDelimiter ?? '\n';
-    const decimalPoint = csvOptions?.decimalPoint ?? '.';
-
-    const headers = ['Category'];
-    seriesData.forEach(s => {
-      if (csvOptions?.columnHeaderFormatter) {
-        const result = csvOptions.columnHeaderFormatter(s, 'y', 1);
-        headers.push(result === false ? (s.name || 'Series') : result);
-      } else {
-        headers.push(s.name || 'Series');
-      }
-    });
-
-    const allX = new Set<any>();
-    for (const s of seriesData) {
-      for (const d of s.data) {
-        allX.add(d.name ?? d.x ?? '');
-      }
-    }
-
-    const formatVal = (val: any): string => {
-      if (val === undefined || val === null) return '';
-      const str = String(val);
-      if (decimalPoint !== '.' && typeof val === 'number') {
-        return str.replace('.', decimalPoint);
-      }
-      return str;
-    };
-
-    const rows: string[][] = [];
-    for (const x of allX) {
-      const row = [String(x)];
-      for (const s of seriesData) {
-        const point = s.data.find(d => (d.name ?? d.x) === x);
-        row.push(point?.y !== undefined && point.y !== null ? formatVal(point.y) : '');
-      }
-      rows.push(row);
-    }
-
-    const csv = [
-      headers.map(h => escapeCsvCell(h, delimiter)).join(delimiter),
-      ...rows.map(r => r.map(c => escapeCsvCell(c, delimiter)).join(delimiter)),
-    ].join(lineDelimiter);
+  static exportCSV(seriesData: ExportSeries[], filename: string = 'chart', csvOptions?: CSVOptions): void {
+    const csv = ExportModule.getCSV(seriesData, csvOptions);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     ExportModule.downloadBlob(blob, `${filename}.csv`);
   }
 
-  static getCSV(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
-    csvOptions?: {
-      columnHeaderFormatter?: (item: any, key?: string, keyLength?: number) => string | false;
-      dateFormat?: string;
-      itemDelimiter?: string;
-      lineDelimiter?: string;
-      decimalPoint?: string;
-    }
-  ): string {
+  static getCSV(seriesData: ExportSeries[], csvOptions?: CSVOptions): string {
     const delimiter = csvOptions?.itemDelimiter ?? ',';
-    const lineDelimiter = csvOptions?.lineDelimiter ?? '\n';
     const decimalPoint = csvOptions?.decimalPoint ?? '.';
 
-    const headers = ['Category'];
-    seriesData.forEach(s => {
-      if (csvOptions?.columnHeaderFormatter) {
-        const result = csvOptions.columnHeaderFormatter(s, 'y', 1);
-        headers.push(result === false ? (s.name || 'Series') : result);
-      } else {
-        headers.push(s.name || 'Series');
-      }
-    });
-
-    const allX = new Set<any>();
-    for (const s of seriesData) {
-      for (const d of s.data) {
-        allX.add(d.name ?? d.x ?? '');
-      }
-    }
-
-    const formatVal = (val: any): string => {
-      if (val === undefined || val === null) return '';
-      const str = String(val);
-      if (decimalPoint !== '.' && typeof val === 'number') {
-        return str.replace('.', decimalPoint);
-      }
-      return str;
+    const formatCell = (cell: any): string => {
+      if (typeof cell !== 'number') return escapeCsvCell(cell, delimiter);
+      const text = String(cell).replace('.', decimalPoint);
+      return text.includes(delimiter) ? `"${text}"` : text;
     };
 
-    const rows: string[][] = [];
-    for (const x of allX) {
-      const row = [String(x)];
-      for (const s of seriesData) {
-        const point = s.data.find(d => (d.name ?? d.x) === x);
-        row.push(point?.y !== undefined && point.y !== null ? formatVal(point.y) : '');
-      }
-      rows.push(row);
-    }
-
-    return [
-      headers.map(h => escapeCsvCell(h, delimiter)).join(delimiter),
-      ...rows.map(r => r.map(c => escapeCsvCell(c, delimiter)).join(delimiter)),
-    ].join(lineDelimiter);
+    const headers = ExportModule.getHeaders(seriesData, csvOptions?.columnHeaderFormatter);
+    return [headers, ...ExportModule.getRows(seriesData)]
+      .map(row => row.map(formatCell).join(delimiter))
+      .join(csvOptions?.lineDelimiter ?? '\n');
   }
 
-  static getDataRows(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[]
-  ): (string | number | null)[][] {
-    const headers: (string | number | null)[] = ['Category'];
-    seriesData.forEach(s => headers.push(s.name || 'Series'));
+  static getDataRows(seriesData: ExportSeries[]): (string | number | null)[][] {
+    const rows = ExportModule.getRows(seriesData).map(([label, ...values]) => [String(label), ...values]);
+    return [ExportModule.getHeaders(seriesData), ...rows];
+  }
 
-    const allX = new Set<any>();
+  private static getHeaders(
+    seriesData: ExportSeries[],
+    formatter?: CSVOptions['columnHeaderFormatter']
+  ): string[] {
+    const headers = ['Category'];
     for (const s of seriesData) {
+      const keys = s.valueKeys ?? DEFAULT_VALUE_KEYS;
+      for (const key of keys) {
+        const custom = formatter?.(s, key, keys.length);
+        const name = s.name || 'Series';
+        if (custom !== undefined && custom !== false) headers.push(custom);
+        else headers.push(keys.length > 1 ? `${name} (${key})` : name);
+      }
+    }
+    return headers;
+  }
+
+  /**
+   * One row per name or x value, holding the points of every series there. When a
+   * series repeats a value, its nth point goes to the nth row of that value. A
+   * named point and an unnamed one share the row of the category both stand on.
+   */
+  private static getRows(seriesData: ExportSeries[]): any[][] {
+    const width = seriesData.reduce((sum, s) => sum + (s.valueKeys ?? DEFAULT_VALUE_KEYS).length, 1);
+    const rows: TableRow[] = [];
+    const byName = new Map<any, TableRow[]>();
+    const byX = new Map<any, TableRow[]>();
+    const addTo = (index: Map<any, TableRow[]>, key: any, row: TableRow): void => {
+      const list = index.get(key);
+      if (list) list.push(row);
+      else index.set(key, [row]);
+    };
+    const sameCategory = (row: TableRow, d: ExportPoint): boolean =>
+      d.category !== undefined && row.category === d.category;
+    let column = 1;
+
+    for (const s of seriesData) {
+      const keys = s.valueKeys ?? DEFAULT_VALUE_KEYS;
+      /** Rows before the cursor are taken by this series or can never hold its points. */
+      const cursors = new Map<TableRow[], number>();
+      const nextFree = (list: TableRow[] | undefined, accepts: (row: TableRow) => boolean): TableRow | undefined => {
+        if (!list) return undefined;
+        let i = cursors.get(list) ?? 0;
+        while (i < list.length && (list[i].filledBy === s || !accepts(list[i]))) i++;
+        cursors.set(list, i);
+        return list[i];
+      };
+
       for (const d of s.data) {
-        allX.add(d.name ?? d.x ?? '');
-      }
-    }
+        const { name } = d;
+        const x = d.x ?? '';
+        let row = name != null
+          ? nextFree(byName.get(name), () => true) ?? nextFree(byX.get(x), r => r.name == null && sameCategory(r, d))
+          : nextFree(byX.get(x), r => r.name == null || sameCategory(r, d));
 
-    const rows: (string | number | null)[][] = [headers];
-    for (const x of allX) {
-      const row: (string | number | null)[] = [x != null ? String(x) : ''];
-      for (const s of seriesData) {
-        const point = s.data.find(d => (d.name ?? d.x) === x);
-        row.push(point?.y ?? null);
+        if (!row) {
+          row = { cells: new Array(width).fill(null), name, category: d.category };
+          row.cells[0] = name ?? d.category ?? x;
+          rows.push(row);
+          addTo(byX, x, row);
+          if (name != null) addTo(byName, name, row);
+        } else if ((row.name == null) !== (name == null)) {
+          row.cells[0] = d.category;
+          if (row.name == null) {
+            row.name = name;
+            addTo(byName, name, row);
+          }
+        }
+        row.filledBy = s;
+        const { cells } = row;
+        keys.forEach((k, i) => { cells[column + i] = d[k] ?? null; });
       }
-      rows.push(row);
+      column += keys.length;
     }
-
-    return rows;
+    return rows.map(row => row.cells);
   }
 
   static getTable(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
+    seriesData: ExportSeries[],
     tableCaption?: string | boolean
   ): string {
     const rows = ExportModule.getDataRows(seriesData);
@@ -442,7 +457,7 @@ export class ExportModule {
   }
 
   static viewDataTable(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
+    seriesData: ExportSeries[],
     container: HTMLElement,
     tableCaption?: string | boolean
   ): HTMLDivElement {

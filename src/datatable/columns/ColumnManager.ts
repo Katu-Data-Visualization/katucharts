@@ -4,12 +4,11 @@
 
 import type { InternalColumnDef, PinDirection } from '../../types/datatable-options';
 import type { EventBus } from '../../core/EventBus';
-import { computePinnedOffsets } from './ColumnDef';
+import { computePinnedOffsets, findColumn } from './ColumnDef';
 
 export class ColumnManager {
   private columns: InternalColumnDef[];
   private events: EventBus;
-  private responsiveHidden = new Set<string>();
 
   constructor(columns: InternalColumnDef[], events: EventBus) {
     this.columns = columns;
@@ -33,7 +32,6 @@ export class ColumnManager {
     if (col) {
       col._visible = true;
       col.visible = true;
-      this.responsiveHidden.delete(field);
       this.recalcPinning();
       this.events.emit('column:show', { field });
     }
@@ -72,13 +70,14 @@ export class ColumnManager {
 
     this.columns.forEach((c, i) => { c._index = i; });
     this.recalcPinning();
-    this.events.emit('column:reorder', { field: fromField, fromIndex: fromIdx, toIndex });
+    this.events.emit('column:reorder', { field: fromField, column: fromField, fromIndex: fromIdx, toIndex });
   }
 
   resizeColumn(field: string, width: number): void {
     const col = this.find(field);
     if (col) {
       col._computedWidth = Math.max(col.minWidth ?? 40, Math.min(col.maxWidth ?? 2000, width));
+      col._resized = true;
       this.recalcPinning();
     }
   }
@@ -92,36 +91,28 @@ export class ColumnManager {
     }
   }
 
+  /**
+   * Hide the lowest-priority columns until the rest fit. Computed from the
+   * columns the user left visible, so the result depends only on the width.
+   */
   applyResponsiveHiding(containerWidth: number): string[] {
-    const visible = this.columns.filter(c => c._visible && !this.responsiveHidden.has(c.field));
-    const totalWidth = visible.reduce((sum, c) => sum + c._computedWidth, 0);
+    if (containerWidth <= 0) return [];
+    const candidates = this.columns.filter(c => c.visible !== false);
+    let width = candidates.reduce((sum, c) => sum + c._computedWidth, 0);
 
     const hidden: string[] = [];
+    const byPriority = candidates
+      .filter(c => c.priority !== undefined)
+      .sort((a, b) => a.priority! - b.priority!);
 
-    if (totalWidth > containerWidth) {
-      const sortedByPriority = [...visible]
-        .filter(c => c.priority !== undefined)
-        .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity));
-
-      let currentWidth = totalWidth;
-      for (const col of sortedByPriority) {
-        if (currentWidth <= containerWidth) break;
-        col._visible = false;
-        this.responsiveHidden.add(col.field);
-        currentWidth -= col._computedWidth;
-        hidden.push(col.field);
-      }
-    } else {
-      for (const field of this.responsiveHidden) {
-        const col = this.find(field);
-        if (col && col.visible !== false) {
-          col._visible = true;
-          this.responsiveHidden.delete(field);
-        }
-      }
+    for (const col of byPriority) {
+      col._visible = width <= containerWidth;
+      if (col._visible) continue;
+      width -= col._computedWidth;
+      hidden.push(col.field);
     }
 
-    if (hidden.length) this.recalcPinning();
+    this.recalcPinning();
     return hidden;
   }
 
@@ -152,7 +143,7 @@ export class ColumnManager {
   }
 
   private find(field: string): InternalColumnDef | undefined {
-    return this.columns.find(c => c.field === field);
+    return findColumn(this.columns, field);
   }
 
   private recalcPinning(): void {
@@ -161,6 +152,5 @@ export class ColumnManager {
 
   destroy(): void {
     this.columns = [];
-    this.responsiveHidden.clear();
   }
 }

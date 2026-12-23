@@ -1,4 +1,5 @@
 import type { PointOptions } from '../types/options';
+import { arrayMin, arrayMax } from '../utils/math';
 
 export type GroupingApproximation = 'average' | 'sum' | 'open' | 'high' | 'low' | 'close' | 'ohlc' | 'range';
 
@@ -89,20 +90,20 @@ export class DataGrouping {
       case 'open':
         return { x, y: values[0] };
       case 'high':
-        return { x, y: Math.max(...values) };
+        return { x, y: arrayMax(values) };
       case 'low':
-        return { x, y: Math.min(...values) };
+        return { x, y: arrayMin(values) };
       case 'close':
         return { x, y: values[values.length - 1] };
       case 'range':
-        return { x, y: Math.max(...values) - Math.min(...values) };
+        return { x, y: arrayMax(values) - arrayMin(values) };
       case 'ohlc':
         return {
           x,
           y: values[values.length - 1],
           open: values[0],
-          high: Math.max(...values),
-          low: Math.min(...values),
+          high: arrayMax(values),
+          low: arrayMin(values),
           close: values[values.length - 1],
         } as any;
       case 'average':

@@ -148,7 +148,7 @@ export class CircosLayoutEngine {
           events.emit('point:mouseover', {
             point: { name: d.id, custom: { length: d.length } },
             index: this.chrArcs.indexOf(d), series: seriesRef, event,
-            plotX: 0, plotY: 0,
+            ...seriesRef.pointerPosition(event),
           });
         })
         .on('mouseout', (event: MouseEvent, d: ChromosomeArc) => {
@@ -157,6 +157,9 @@ export class CircosLayoutEngine {
             point: { name: d.id },
             index: this.chrArcs.indexOf(d), series: seriesRef, event,
           });
+        })
+        .on('click', (event: MouseEvent, d: ChromosomeArc) => {
+          seriesRef.firePointClick({ name: d.id, custom: { length: d.length } }, this.chrArcs.indexOf(d), event);
         });
     }
   }

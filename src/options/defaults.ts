@@ -5,6 +5,7 @@
 import type { KatuChartsOptions } from '../types/options';
 import { DEFAULT_COLORS } from '../utils/color';
 import { DEFAULT_CHART_TEXT_SIZE } from '../utils/chartText';
+import { DEFAULT_POINT_FORMAT } from '../components/tooltipValue';
 
 export const defaultOptions: KatuChartsOptions = {
   chart: {
@@ -26,13 +27,13 @@ export const defaultOptions: KatuChartsOptions = {
     text: undefined,
     align: 'center',
     margin: 15,
-    style: { color: '#333333', fontSize: '18px', fontWeight: 'bold' },
+    style: { fontSize: '18px', fontWeight: 'bold' },
     widthAdjust: -44,
   },
   subtitle: {
     text: undefined,
     align: 'center',
-    style: { color: '#666666', fontSize: '12px' },
+    style: { fontSize: '12px' },
     widthAdjust: -44,
   },
   xAxis: {
@@ -52,9 +53,7 @@ export const defaultOptions: KatuChartsOptions = {
     gridLineColor: '#e6e6e6',
     lineWidth: 1,
     lineColor: '#999999',
-    offset: 0,
     opposite: false,
-    reversed: false,
     visible: true,
     startOnTick: false,
     endOnTick: false,
@@ -79,7 +78,6 @@ export const defaultOptions: KatuChartsOptions = {
     gridLineColor: '#e6e6e6',
     lineWidth: 1,
     lineColor: '#999999',
-    offset: 0,
     opposite: false,
     reversed: false,
     visible: true,
@@ -101,7 +99,7 @@ export const defaultOptions: KatuChartsOptions = {
     useHTML: false,
     followPointer: false,
     headerFormat: '<span style="font-size: 10px">{point.key}</span><br/>',
-    pointFormat: '<span style="color:{point.color}">\u25CF</span> {series.name}: <b>{point.y}</b><br/>',
+    pointFormat: DEFAULT_POINT_FORMAT,
     footerFormat: '',
     backgroundColor: 'rgba(247,247,247,0.85)',
     borderColor: undefined,

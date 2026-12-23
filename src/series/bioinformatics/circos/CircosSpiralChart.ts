@@ -8,12 +8,12 @@
 import { scaleSequential } from 'd3-scale';
 import 'd3-transition';
 import { select } from 'd3-selection';
-import { BaseSeries } from '../../BaseSeries';
+import { BaseSeries, staggerDelay } from '../../BaseSeries';
 import type { InternalSeriesConfig } from '../../../types/options';
 import { getColorInterpolator } from './CircosColorScales';
 import type { CircosColorScaleName } from './CircosTypes';
 import { safeMinMax, parseRadius } from './CircosLayoutEngine';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -225,9 +225,9 @@ export class CircosSpiralChart extends BaseSeries {
             .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('opacity', 1);
           this.context.events.emit('point:mouseover', {
-            point: { name: `segment-${d.index}`, custom: { value: d.value, index: d.index } },
+            point: { name: `segment-${d.index}`, y: d.value, custom: { value: d.value, index: d.index } },
             index: d.index, series: this, event,
-            plotX: 0, plotY: 0,
+            ...this.pointerPosition(event),
           });
         })
         .on('mouseout', (event: MouseEvent, d: ResolvedSegment) => {
@@ -240,6 +240,11 @@ export class CircosSpiralChart extends BaseSeries {
             point: { name: `segment-${d.index}` },
             index: d.index, series: this, event,
           });
+        })
+        .on('click', (event: MouseEvent, d: ResolvedSegment) => {
+          this.firePointClick(
+            { name: `segment-${d.index}`, y: d.value, custom: { value: d.value, index: d.index } } as any, d.index, event,
+          );
         });
     }
 
@@ -248,7 +253,7 @@ export class CircosSpiralChart extends BaseSeries {
         .attr('opacity', 0)
         .transition()
         .duration(duration).ease(EASE_ENTRY)
-        .delay((d: ResolvedSegment) => d.index * ENTRY_STAGGER_PER_ITEM)
+        .delay((d: ResolvedSegment) => staggerDelay(d.index, 0, ENTRY_STAGGER_PER_ITEM, paths.size()))
         .attr('opacity', 1);
     }
   }

@@ -11,7 +11,7 @@ import {
   geoAlbers, geoAlbersUsa, geoEquirectangular, geoEqualEarth,
   geoConicEqualArea, geoConicEquidistant, geoStereographic,
   geoTransverseMercator, geoAzimuthalEqualArea, geoAzimuthalEquidistant,
-  geoGnomonic, geoProjection, geoConicConformal,
+  geoGnomonic, geoProjection, geoConicConformal, geoDistance,
   type GeoProjection, type GeoPath,
 } from 'd3-geo';
 import { feature as topojsonFeature } from 'topojson-client';
@@ -120,6 +120,38 @@ export function applyGlobeProjection(projection: GeoProjection, plotArea: PlotAr
   const radius = Math.min(plotArea.width, plotArea.height) / 2 - 10;
   projection.translate([cx, cy]).scale(radius).clipAngle(90);
   return radius;
+}
+
+/** Where the reader left a map: how the globe is turned and scaled, or how the flat map is panned and zoomed. */
+export interface MapView {
+  /** What the view belongs to; a new projection or map starts from its own position. */
+  key: string;
+  rotate?: [number, number, number];
+  /** Globe scale relative to its fitted radius. */
+  scale?: number;
+  /** Pan and zoom of a flat map, with the pan as a share of the plot size. */
+  pan?: { x: number; y: number; k: number };
+}
+
+/** A map series whose layers other map series are drawn on. */
+export interface BaseMap {
+  getGlobe(): GeoProjection | null;
+  getMapTransform(): string | null;
+}
+
+/** A series drawn on top of a globe, moved whenever the globe turns. */
+export interface GlobeLayer {
+  followGlobe(projection: GeoProjection): void;
+}
+
+export function findBaseMap(series: readonly unknown[] | undefined): BaseMap | undefined {
+  return series?.find((s: any) => typeof s?.getGlobe === 'function') as BaseMap | undefined;
+}
+
+/** False for a place on the far side of the globe. */
+export function isOnNearSide(projection: GeoProjection, lonLat: [number, number]): boolean {
+  const [lambda, phi] = projection.rotate();
+  return geoDistance(lonLat, [-lambda, -phi]) < Math.PI / 2;
 }
 
 /**

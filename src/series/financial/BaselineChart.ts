@@ -2,6 +2,7 @@ import { select } from 'd3-selection';
 import { BaseSeries } from '../BaseSeries';
 import { area as d3area, line as d3line, curveLinear } from 'd3-shape';
 import type { InternalSeriesConfig } from '../../types/options';
+import { HoverManager } from '../../interaction/HoverManager';
 import { ENTRY_DURATION, EASE_ENTRY } from '../../core/animationConstants';
 
 interface ZoneConfig {
@@ -48,16 +49,8 @@ export class BaselineChart extends BaseSeries {
     const clipTopId = `katucharts-baseline-top-${this.config.index}-${++baselineIdCounter}`;
     const clipBottomId = `katucharts-baseline-bottom-${this.config.index}-${baselineIdCounter}`;
 
-    const svg = this.group.select(function () {
-      return (this as unknown as SVGElement).ownerSVGElement;
-    }) as any;
-
-    if (svg.empty()) return;
-
-    let defs = svg.select('defs');
-    if (defs.empty()) defs = svg.append('defs');
-
-    defs.append('clipPath')
+    /** The clips live in the series group, so a redraw or removal takes them along. */
+    this.group.append('clipPath')
       .attr('id', clipTopId)
       .append('rect')
       .attr('x', 0)
@@ -65,7 +58,7 @@ export class BaselineChart extends BaseSeries {
       .attr('width', plotArea.width)
       .attr('height', Math.max(0, thresholdPx));
 
-    defs.append('clipPath')
+    this.group.append('clipPath')
       .attr('id', clipBottomId)
       .append('rect')
       .attr('x', 0)
@@ -103,6 +96,29 @@ export class BaselineChart extends BaseSeries {
     if (animate) {
       this.animateDrawIn(lineWidth);
     }
+
+    if (this.config.enableMouseTracking === false) return;
+    const hover = this.config.marker?.states?.hover;
+    const halo = this.config.states?.hover?.halo;
+    new HoverManager({
+      series: this,
+      group: this.group,
+      data: validData,
+      xAxis,
+      yAxis,
+      plotArea,
+      events: this.context.events,
+      haloSize: halo?.size ?? 10,
+      haloOpacity: halo?.opacity ?? 0.25,
+      markerRadius: 0,
+      hoverRadius: hover?.radius ?? 6,
+      hoverLineWidth: 1,
+      cursor: this.config.cursor || 'pointer',
+      lineWidthPlus: 0,
+      baseLineWidth: lineWidth,
+      getColor: d => d.color || ((d.y ?? 0) >= threshold ? topLine.color : bottomLine.color),
+      onClick: (d, index, marker, event) => this.handlePointSelect(marker, d, index, event),
+    });
   }
 
   /**
@@ -177,7 +193,8 @@ export class BaselineChart extends BaseSeries {
       const x = d.x ?? 0;
       if (x < xMin) xMin = x;
       if (x > xMax) xMax = x;
-      const y = d.y ?? 0;
+      const y = d.y;
+      if (y === null || y === undefined) continue;
       if (y < yMin) yMin = y;
       if (y > yMax) yMax = y;
     }

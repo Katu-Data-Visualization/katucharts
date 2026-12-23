@@ -1,11 +1,12 @@
-import { hierarchy, partition, stratify } from 'd3-hierarchy';
+import { partition } from 'd3-hierarchy';
 import { arc as d3Arc } from 'd3-shape';
 import { interpolate } from 'd3-interpolate';
 import { color as d3Color, hsl } from 'd3-color';
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries } from '../BaseSeries';
+import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
+import { buildTree, findSameNode } from './hierarchyData';
 import { DEFAULT_CHART_TEXT_SIZE, readableTextColor } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
@@ -15,6 +16,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { resolvePercent } from '../../utils/geometry';
 
 interface LevelConfig {
   level: number;
@@ -29,10 +31,16 @@ interface LevelConfig {
 
 export class SunburstChart extends BaseSeries {
   private currentRoot: any = null;
+  /** Data the current drill position belongs to. */
+  private drillData: any[] | null = null;
 
   constructor(config: InternalSeriesConfig) {
     super(config);
     config.showInLegend = false;
+  }
+
+  protected viewState(): object {
+    return { currentRoot: this.currentRoot };
   }
 
   render(): void {
@@ -44,12 +52,12 @@ export class SunburstChart extends BaseSeries {
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
     const center = this.config.center || ['50%', '50%'];
-    const cx = this.resolvePercent(center[0], plotArea.width);
-    const cy = this.resolvePercent(center[1], plotArea.height);
+    const cx = resolvePercent(center[0], plotArea.width);
+    const cy = resolvePercent(center[1], plotArea.height);
     const configSize = this.config.size;
     const maxDim = Math.min(plotArea.width, plotArea.height);
     const radius = configSize
-      ? this.resolvePercent(configSize, maxDim) / 2 - 5
+      ? resolvePercent(configSize, maxDim) / 2 - 5
       : maxDim / 2 - 5;
 
     const startAngleDeg = this.config.startAngle ?? 0;
@@ -66,6 +74,11 @@ export class SunburstChart extends BaseSeries {
     const fullRoot = this.buildHierarchy(startAngle, angleRange);
     const rootId = (this.config as any).rootId;
     let displayRoot = fullRoot;
+    if (this.currentRoot && this.drillData !== this.data) {
+      this.currentRoot = findSameNode(fullRoot, this.currentRoot);
+      if (this.currentRoot) this.layoutFrom(this.currentRoot, startAngle, angleRange);
+    }
+    this.drillData = this.data;
 
     if (allowTraversing && this.currentRoot) {
       displayRoot = this.currentRoot;
@@ -198,7 +211,7 @@ export class SunburstChart extends BaseSeries {
         const endArc = { x0: d.x0, x1: d.x1, _y0: d._y0, _y1: d._y1 };
         const interp = interpolate(startArc, endArc);
         self.transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-          .delay(ENTRY_DELAY_BASE + i * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(i, ENTRY_DELAY_BASE, ENTRY_STAGGER_PER_ITEM, slices.size()))
           .attrTween('d', () => (t: number) => arcGen(interp(t))!);
       });
     } else {
@@ -243,7 +256,6 @@ export class SunburstChart extends BaseSeries {
             index: i, series: self, event,
             plotX: cx + centroid[0], plotY: cy + centroid[1],
           });
-          d.data.events?.mouseOver?.call(d.data, event);
         })
         .on('mouseout', function(event: MouseEvent, d: any) {
           const target = select(this);
@@ -254,20 +266,13 @@ export class SunburstChart extends BaseSeries {
 
           const i = nonRoot.indexOf(d);
           self.context.events.emit('point:mouseout', { point: { ...d.data, value: d.value, y: d.value ?? d.data.value }, index: i, series: self, event });
-          d.data.events?.mouseOut?.call(d.data, event);
         })
         .on('click', function(event: MouseEvent, d: any) {
           const i = nonRoot.indexOf(d);
 
           if (allowTraversing && d.children && d.children.length > 0) {
             self.currentRoot = d;
-            partition().size([angleRange, 1])(self.currentRoot);
-            if (startAngle !== 0) {
-              self.currentRoot.each((n: any) => {
-                n.x0 += startAngle;
-                n.x1 += startAngle;
-              });
-            }
+            self.layoutFrom(d, startAngle, angleRange);
             self.group.selectAll('*').remove();
             self.render();
             return;
@@ -287,47 +292,18 @@ export class SunburstChart extends BaseSeries {
     return false;
   }
 
-  /**
-   * Builds hierarchy from either nested children format or flat id/parent format.
-   */
-  private buildHierarchy(startAngle: number = 0, angleRange: number = 2 * Math.PI): any {
-    const data = this.data;
-    const isFlatFormat = data.length > 0 && ((data[0] as any).id !== undefined || (data[0] as any).parent !== undefined);
-
-    let root: any;
-
-    if (isFlatFormat) {
-      const flatData = data.map(d => ({
-        ...d,
-        id: (d as any).id || d.name || String(data.indexOf(d)),
-        parentId: (d as any).parent || null,
-        value: d.y ?? (d as any).value ?? 1,
-      }));
-
-      const hasRoot = flatData.some(d => !d.parentId || d.parentId === '');
-      if (!hasRoot) {
-        flatData.unshift({ id: '__root__', parentId: null, name: 'Root', value: undefined } as any);
-        flatData.forEach(d => {
-          if (d.id !== '__root__' && (!d.parentId || d.parentId === '')) {
-            d.parentId = '__root__';
-          }
-        });
-      } else {
-        flatData.forEach(d => {
-          if (!d.parentId || d.parentId === '') d.parentId = null;
-        });
-      }
-
-      root = stratify()
-        .id((d: any) => d.id)
-        .parentId((d: any) => d.parentId)
-        (flatData as any);
-
-      root.sum((d: any) => d.children ? 0 : (d.value ?? 0));
-    } else {
-      root = hierarchy({ children: this.prepareNestedData(data) } as any)
-        .sum((d: any) => d.children ? 0 : (d.value || 0));
+  private layoutFrom(node: any, startAngle: number, angleRange: number): void {
+    partition().size([angleRange, 1])(node);
+    if (startAngle !== 0) {
+      node.each((n: any) => {
+        n.x0 += startAngle;
+        n.x1 += startAngle;
+      });
     }
+  }
+
+  private buildHierarchy(startAngle: number = 0, angleRange: number = 2 * Math.PI): any {
+    const root = buildTree(this.data);
 
     partition().size([angleRange, 1])(root);
 
@@ -355,16 +331,6 @@ export class SunburstChart extends BaseSeries {
     }
 
     return root;
-  }
-
-  private prepareNestedData(data: any[]): any[] {
-    return data.map(d => {
-      const item: any = { ...d, value: d.y ?? (d as any).value ?? 1 };
-      if (item.children) {
-        item.children = this.prepareNestedData(item.children);
-      }
-      return item;
-    });
   }
 
   private getMaxDepth(root: any): number {
@@ -662,6 +628,7 @@ export class SunburstChart extends BaseSeries {
             .attr('dy', li === 0 ? `${startDy}px` : `${fontSize * 1.2}px`)
             .text(line);
         });
+        if (lines.some(l => l.endsWith('\u2026'))) el.append('title').text(name);
       });
   }
 
@@ -683,7 +650,7 @@ export class SunburstChart extends BaseSeries {
 
     const crumbG = this.group.append('g')
       .attr('class', 'katucharts-sunburst-breadcrumbs')
-      .attr('transform', `translate(0,-15)`);
+      .attr('transform', `translate(0,${Math.max(-15, 10 - this.context.plotArea.y)})`);
 
     let offsetX = 0;
 
@@ -724,14 +691,6 @@ export class SunburstChart extends BaseSeries {
         offsetX += separator.length * 5;
       }
     });
-  }
-
-  private resolvePercent(value: string | number, total: number): number {
-    if (typeof value === 'number') return value;
-    if (typeof value === 'string' && value.endsWith('%')) {
-      return (parseFloat(value) / 100) * total;
-    }
-    return parseFloat(value) || 0;
   }
 
   private resolveBorderRadius(val: number | { radius?: number } | undefined): number {

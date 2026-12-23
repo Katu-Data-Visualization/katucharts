@@ -1,17 +1,21 @@
-import { treemap, hierarchy, treemapSquarify, treemapBinary, treemapDice, treemapSlice, treemapSliceDice } from 'd3-hierarchy';
+import { treemap, treemapSquarify, treemapBinary, treemapDice, treemapSlice, treemapSliceDice } from 'd3-hierarchy';
 import { select } from 'd3-selection';
 import { color as d3Color, hsl } from 'd3-color';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, TreemapLevelOptions, BorderRadiusOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, readableTextColor } from '../../utils/chartText';
+import { buildTree, findSameNode, isFlatTree } from './hierarchyData';
+import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, readableTextColor } from '../../utils/chartText';
 
 interface LabelSegment {
   text: string;
   fontSize: string;
   fontWeight: string;
 }
+
+/** Longer labels never fit a cell, and unclosed tags make the markup scan quadratic. */
+const MAX_LABEL_CHARS = 1000;
 
 /**
  * Parses a label template containing <br/> line breaks and <b style="font-size: ...">
@@ -23,7 +27,7 @@ function parseLabelSegments(
   defaultFontWeight: string,
 ): LabelSegment[][] {
   if (!raw) return [];
-  const lines = raw.split(/<br\s*\/?>/i);
+  const lines = raw.slice(0, MAX_LABEL_CHARS).split(/<br\s*\/?>/i);
   return lines.map(line => {
     const segments: LabelSegment[] = [];
     const tagRe = /<b(?:\s+style="([^"]*)")?\s*>([\s\S]*?)<\/b>/gi;
@@ -71,9 +75,22 @@ function resolveBorderRadius(val: number | BorderRadiusOptions | undefined): num
 
 export class TreemapChart extends BaseSeries {
   private currentRoot: any = null;
+  /** Data the current drill position belongs to. */
+  private drillData: any[] | null = null;
 
   constructor(config: InternalSeriesConfig) {
     super(config);
+  }
+
+  protected viewState(): object {
+    return { currentRoot: this.currentRoot };
+  }
+
+  /** Height taken from the top of a drilled treemap when the breadcrumbs have no room above the plot. */
+  private breadcrumbStrip(): number {
+    const breadcrumbs = (this.config as any).breadcrumbs;
+    if (breadcrumbs?.position?.y !== undefined) return 0;
+    return this.context.plotArea.y < 28 ? 22 : 0;
   }
 
   render(): void {
@@ -87,7 +104,12 @@ export class TreemapChart extends BaseSeries {
     const alternateDirection = (this.config as any).alternateStartingDirection === true;
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
-    const root = this.buildHierarchy(data);
+    const root = buildTree(data);
+    const isFlat = isFlatTree(data);
+    if (this.currentRoot && this.drillData !== data) {
+      this.currentRoot = findSameNode(root, this.currentRoot);
+    }
+    this.drillData = data;
 
     const renderNode = allowTraversing && this.currentRoot
       ? this.currentRoot
@@ -123,11 +145,20 @@ export class TreemapChart extends BaseSeries {
     };
     renderNode.sort(sortFn);
 
+    /** The layout needs its root at depth 0, which a node drilled into is not. */
+    const rootDepth = renderNode.depth;
+    renderNode.each((node: any) => { node.depth -= rootDepth; });
+    const top = renderNode !== root ? this.breadcrumbStrip() : 0;
     treemap()
-      .size([plotArea.width, plotArea.height])
+      .size([plotArea.width, plotArea.height - top])
       .tile(resolvedTile)
       .padding(1)
       (renderNode);
+    renderNode.each((node: any) => {
+      node.depth += rootDepth;
+      node.y0 += top;
+      node.y1 += top;
+    });
 
     const leaves = (allowTraversing && !interactByLeaf)
       ? (renderNode.children || renderNode.leaves())
@@ -154,6 +185,10 @@ export class TreemapChart extends BaseSeries {
           return hslC.toString();
         }
         return lc.color;
+      }
+      if (isFlat) {
+        const colored = d.ancestors().find((n: any) => n.data.color);
+        if (colored) return colored.data.color;
       }
       if (dataClassPalette.length > 0) {
         return dataClassPalette[i % dataClassPalette.length];
@@ -226,10 +261,9 @@ export class TreemapChart extends BaseSeries {
 
           const i = leaves.indexOf(d);
           this.context.events.emit('point:mouseover', {
-            point: d.data, index: i, series: this, event,
+            point: { ...d.data, value: d.value }, index: i, series: this, event,
             plotX: (d.x0 + d.x1) / 2, plotY: (d.y0 + d.y1) / 2,
           });
-          d.data.events?.mouseOver?.call(d.data, event);
         })
         .on('mouseout', (event: MouseEvent, d: any) => {
           const target = select(event.currentTarget as SVGRectElement);
@@ -241,7 +275,6 @@ export class TreemapChart extends BaseSeries {
           cells.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
 
           this.context.events.emit('point:mouseout', { point: d.data, index: i, series: this, event });
-          d.data.events?.mouseOut?.call(d.data, event);
         })
         .on('click', (event: MouseEvent, d: any) => {
           const i = leaves.indexOf(d);
@@ -264,25 +297,6 @@ export class TreemapChart extends BaseSeries {
     this.renderLabels(leaves, getLevelConfig);
   }
 
-  private buildHierarchy(data: any[]): any {
-    const hasChildren = data.some(d => d.children && d.children.length > 0);
-
-    if (hasChildren) {
-      const prepareNested = (items: any[]): any[] =>
-        items.map(d => {
-          const item: any = { ...d, value: Math.max(0, d.y ?? d.value ?? (d.children ? 0 : 1)) };
-          if (item.children) item.children = prepareNested(item.children);
-          return item;
-        });
-
-      return hierarchy({ children: prepareNested(data) } as any)
-        .sum((d: any) => d.children ? 0 : (d.value || 0));
-    }
-
-    return hierarchy({ children: data.map(d => ({ ...d, value: Math.max(0, d.y ?? d.value ?? 1) })) } as any)
-      .sum((d: any) => d.value || 0);
-  }
-
   /**
    * Renders breadcrumb navigation trail showing the path from root to current node.
    */
@@ -290,11 +304,11 @@ export class TreemapChart extends BaseSeries {
     const breadcrumbsCfg = (this.config as any).breadcrumbs || {};
     const position = breadcrumbsCfg.position || {};
     const bx = position.x ?? 0;
-    const by = position.y ?? -20;
+    const by = position.y ?? (this.breadcrumbStrip() ? 11 : -20);
     const separator = breadcrumbsCfg.separator ?? ' / ';
     const style = breadcrumbsCfg.style || {};
     const fontSize = (style.fontSize as string) || '11px';
-    const fontColor = (style.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const fontColor = (style.color as string) || this.autoLabelColor();
 
     const trail: any[] = [];
     let node = this.currentRoot;
@@ -325,7 +339,7 @@ export class TreemapChart extends BaseSeries {
 
       if (!isLast) {
         crumb.on('click', () => {
-          this.currentRoot = n === root ? null : n;
+          this.currentRoot = n.parent ? n : null;
           this.group.selectAll('*').remove();
           this.render();
         });
@@ -431,7 +445,7 @@ export class TreemapChart extends BaseSeries {
       if (this.context.animate) {
         textEl.attr('opacity', 0)
           .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-          .delay(ENTRY_DATALABEL_DELAY + i * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(i, ENTRY_DATALABEL_DELAY, ENTRY_STAGGER_PER_ITEM, leaves.length))
           .attr('opacity', 1);
       }
 

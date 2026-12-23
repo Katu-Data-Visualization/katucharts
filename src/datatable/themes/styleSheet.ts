@@ -69,6 +69,7 @@ const STYLE_SHEET = `
 
 /* ── dark theme ────────────────────────────────────────────── */
 .katucharts-datatable[data-theme="dark"] {
+  color-scheme: dark;
   --kdt-bg: #09090b;
   --kdt-popover-bg: #18181b;
   --kdt-fg: #fafafa;
@@ -183,6 +184,7 @@ const STYLE_SHEET = `
 }
 .katucharts-dt-th.is-sortable { cursor: pointer; }
 .katucharts-dt-th.is-sortable:hover { color: var(--kdt-fg); }
+.katucharts-dt-th.is-sortable:focus-visible { color: var(--kdt-fg); outline-offset: -2px; }
 .katucharts-dt-th-inner { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
 .katucharts-dt-th-custom { display: block; width: 100%; }
 .katucharts-dt-th[data-align="right"] { text-align: right; }
@@ -199,7 +201,11 @@ const STYLE_SHEET = `
 .katucharts-dt-filter-row > td { padding: 6px var(--kdt-cell-px) 10px; border-bottom: 1px solid var(--kdt-border); }
 .katucharts-dt-filter-input { height: 32px; width: 100%; font-size: 12px; }
 .katucharts-dt-filter-range { display: flex; gap: 6px; }
-.katucharts-dt-filter-range .katucharts-dt-input { width: 50%; }
+.katucharts-dt-filter-range .katucharts-dt-input { width: 50%; min-width: 0; }
+.katucharts-dt-filter-row > td.katucharts-dt-filter-range-cell { padding-left: 6px; padding-right: 6px; }
+.katucharts-dt-filter-range-cell .katucharts-dt-filter-range { gap: 4px; }
+.katucharts-dt-filter-range-cell .katucharts-dt-input { padding: 0 4px; -moz-appearance: textfield; appearance: textfield; }
+.katucharts-dt-filter-range-cell .katucharts-dt-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 
 /* ── body rows / cells ─────────────────────────────────────── */
 .katucharts-dt-row { height: var(--kdt-row-height); transition: background-color .12s ease; }
@@ -221,6 +227,10 @@ const STYLE_SHEET = `
 }
 .katucharts-dt-td[data-align="right"] { text-align: right; }
 .katucharts-dt-td[data-align="center"] { text-align: center; }
+
+.katucharts-dt-virtual .katucharts-dt-row > td,
+.katucharts-dt-virtual .katucharts-dt-group-header > td { padding-top: 0; padding-bottom: 0; }
+.katucharts-dt-toggle { cursor: pointer; margin-right: 4px; user-select: none; }
 
 /* ── selection checkbox cells ──────────────────────────────── */
 .katucharts-dt-checkbox-cell { width: 44px; padding: 0; text-align: center; }
@@ -264,6 +274,7 @@ const STYLE_SHEET = `
 
 /* ── pinned columns ────────────────────────────────────────── */
 .katucharts-dt-th.is-pinned,
+.katucharts-dt-filter-row > td.is-pinned,
 .katucharts-dt-td.is-pinned { position: sticky; z-index: 2; background: var(--kdt-bg); }
 .katucharts-dt-th.is-pinned { z-index: 3; }
 
@@ -273,6 +284,7 @@ const STYLE_SHEET = `
   padding: 12px; border-top: 1px solid var(--kdt-border);
   font-size: 13px; color: var(--kdt-muted-fg); background: var(--kdt-bg);
 }
+.katucharts-dt-footer--top { border-top: 0; border-bottom: 1px solid var(--kdt-border); }
 .katucharts-dt-footer-section { display: flex; align-items: center; gap: 8px; }
 .katucharts-dt-page-size { display: flex; align-items: center; gap: 8px; }
 .katucharts-dt-page-size-btn { height: 32px; padding: 0 8px; gap: 4px; font-weight: 500; }

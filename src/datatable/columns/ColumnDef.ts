@@ -3,7 +3,7 @@
  */
 
 import type {
-  ColumnDefinition, ColumnType, FilterType, InternalColumnDef, AlignType,
+  ColumnDefinition, ColumnType, InternalColumnDef, AlignType,
 } from '../../types/datatable-options';
 
 export function detectColumnType(values: any[]): ColumnType {
@@ -38,17 +38,11 @@ export function detectColumnType(values: any[]): ColumnType {
   return 'string';
 }
 
-export function inferColumnsFromData(data: any[]): ColumnDefinition[] {
+/** `arrayRows`: the rows were arrays, so each field is a position and gets a numbered title. */
+export function inferColumnsFromData(data: any[], arrayRows = false): ColumnDefinition[] {
   if (!data.length) return [];
 
   const firstRow = data[0];
-  if (Array.isArray(firstRow)) {
-    return firstRow.map((_: any, i: number) => ({
-      field: String(i),
-      title: `Column ${i + 1}`,
-    }));
-  }
-
   const fields = Object.keys(firstRow);
   const sampleSize = Math.min(data.length, 100);
   const sample = data.slice(0, sampleSize);
@@ -69,7 +63,7 @@ export function inferColumnsFromData(data: any[]): ColumnDefinition[] {
     const type = detectColumnType(values);
     columns.push({
       field,
-      title: formatFieldAsTitle(field),
+      title: arrayRows ? `Column ${Number(field) + 1}` : formatFieldAsTitle(field),
       type,
     });
   }
@@ -93,16 +87,6 @@ export function defaultAlignForType(type?: ColumnType): AlignType {
   }
 }
 
-export function defaultFilterTypeForColumn(col: ColumnDefinition): FilterType {
-  if (col.filterType) return col.filterType;
-  switch (col.type) {
-    case 'number': return 'number';
-    case 'date': return 'date';
-    case 'boolean': return 'select';
-    default: return 'text';
-  }
-}
-
 /**
  * Resolve a column's value for a row, honouring an `accessorFn` (TanStack) when
  * present and otherwise reading the flat `field`/`accessorKey`.
@@ -110,6 +94,11 @@ export function defaultFilterTypeForColumn(col: ColumnDefinition): FilterType {
 export function resolveCellValue(row: any, col: ColumnDefinition): any {
   if (col.accessorFn) return col.accessorFn(row);
   return row?.[col.field];
+}
+
+/** Look a column up by its field, or by the id it was declared with. */
+export function findColumn(columns: InternalColumnDef[], ref: string): InternalColumnDef | undefined {
+  return columns.find(c => c.field === ref) ?? columns.find(c => c.id === ref);
 }
 
 /** Per-type sizing: a floor, a sensible default, and a cap so columns size to
@@ -198,6 +187,7 @@ export function normalizeColumns(
       _index: index,
       _computedWidth: computedWidth,
       _explicitWidth: explicit,
+      _untyped: col.type === undefined,
       _visible: col.visible !== false,
       _sortDirection: null,
       _sortPriority: -1,

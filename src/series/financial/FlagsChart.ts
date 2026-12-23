@@ -139,7 +139,7 @@ export class FlagsChart extends BaseSeries {
     if (closestPoint) {
       const high = (closestPoint as any).high ?? closestPoint.y;
       if (high !== undefined && high !== null) {
-        return yAxis.getPixelForValue(high);
+        return (targetSeries.yAxis ?? yAxis).getPixelForValue(high);
       }
     }
 
@@ -237,8 +237,6 @@ export class FlagsChart extends BaseSeries {
   ): void {
     if (this.config.enableMouseTracking === false) return;
 
-    const pointEvents = point.events || {};
-    const seriesPointEvents = this.config.point?.events || {};
 
     g.on('mouseover', (event: MouseEvent) => {
       g.style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.3))');
@@ -247,8 +245,6 @@ export class FlagsChart extends BaseSeries {
         point, index, series: this, event,
         plotX, plotY,
       });
-      pointEvents.mouseOver?.call(point, event);
-      seriesPointEvents.mouseOver?.call(point, event);
     })
     .on('mouseout', (event: MouseEvent) => {
       g.style('filter', '');
@@ -256,8 +252,6 @@ export class FlagsChart extends BaseSeries {
       this.context.events.emit('point:mouseout', {
         point, index, series: this, event,
       });
-      pointEvents.mouseOut?.call(point, event);
-      seriesPointEvents.mouseOut?.call(point, event);
     })
     .on('click', (event: MouseEvent) => {
       this.firePointClick(point, index, event);

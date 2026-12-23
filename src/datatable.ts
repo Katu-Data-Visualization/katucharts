@@ -2,13 +2,13 @@
  * KatuCharts DataTable module.
  *
  * Standalone usage:
- *   import { DataTable } from 'katucharts/datatable';
- *   const table = new DataTable('#container', { data: [...] });
+ *   import { DataTable } from 'katucharts.js/datatable';
+ *   const table = new DataTable('container', { data: [...] });
  *
  * With KatuCharts:
- *   import { DataTableModule } from 'katucharts/datatable';
+ *   import { DataTableModule } from 'katucharts.js/datatable';
  *   KatuCharts.use(DataTableModule);
- *   KatuCharts.dataTable('#container', { ... });
+ *   KatuCharts.dataTable('container', { ... });
  */
 
 import { DataTable } from './datatable/DataTable';

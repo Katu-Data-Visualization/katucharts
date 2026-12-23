@@ -9,6 +9,14 @@ export function pick<T>(...values: (T | undefined | null)[]): T {
   return values[values.length - 1] as T;
 }
 
+/**
+ * Drops floating-point noise from a value about to be printed (`0.1 + 0.2`
+ * becomes `0.3`). Integers and non-finite values are returned as they are.
+ */
+export function correctFloat(value: number): number {
+  return Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(14)) : value;
+}
+
 export function isNumber(value: unknown): value is number {
   return typeof value === 'number' && isFinite(value);
 }
@@ -31,6 +39,21 @@ export function stepValues(start: number, end: number, step: number, maxCount = 
     values.push(v);
   }
   return values;
+}
+
+/** Number of decimals `value` is written with, including exponent notation (1e-7 has 7). */
+export function decimalPlaces(value: number): number {
+  const [mantissa, exponent] = String(value).split('e');
+  const decimals = (mantissa.split('.')[1]?.length ?? 0) - Number(exponent ?? 0);
+  return Math.min(100, Math.max(0, decimals));
+}
+
+/** Whole multiples of `interval` from `min` to `max` inclusive, free of floating-point noise. */
+export function multiplesOf(interval: number, min: number, max: number): number[] {
+  if (!(interval > 0)) return [];
+  const first = Math.ceil(min / interval - 1e-6);
+  const last = Math.floor(max / interval + 1e-6);
+  return stepValues(first, last, 1).map(n => parseFloat((n * interval).toPrecision(15)) || 0);
 }
 
 /**

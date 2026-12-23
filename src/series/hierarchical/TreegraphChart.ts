@@ -5,11 +5,12 @@
  */
 
 import { hierarchy, stratify, tree, cluster } from 'd3-hierarchy';
+import { select } from 'd3-selection';
 import { linkHorizontal, linkVertical } from 'd3-shape';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 import { parseColor } from '../../utils/color';
 import { ENTRY_DURATION, EASE_ENTRY } from '../../core/animationConstants';
 
@@ -17,15 +18,15 @@ type Orientation = 'horizontal' | 'vertical';
 
 /**
  * Resolves a label halo into a stroke width/color drawn behind the text fill.
- * Accepts the `'<n>px <color>'` shorthand; defaults to a thin white halo so
- * labels stay legible over links and colored nodes.
+ * Accepts the `'<n>px <color>'` shorthand; defaults to a thin halo in the color
+ * that contrasts with the labels so they stay legible over links and nodes.
  */
-function parseTextOutline(outline: string | false | undefined): { width: number; color: string } | null {
+function parseTextOutline(outline: string | false | undefined, halo: string): { width: number; color: string } | null {
   if (outline === false || outline === 'none' || outline === '0') return null;
-  if (outline == null) return { width: 3, color: '#ffffff' };
+  if (outline == null) return { width: 3, color: halo };
   const m = /^([\d.]+)px\s+(.+)$/.exec(outline.trim());
-  if (m) return { width: parseFloat(m[1]), color: /contrast/i.test(m[2]) ? '#ffffff' : m[2].trim() };
-  return { width: 3, color: '#ffffff' };
+  if (m) return { width: parseFloat(m[1]), color: /contrast/i.test(m[2]) ? halo : m[2].trim() };
+  return { width: 3, color: halo };
 }
 
 interface TreegraphNodeDatum {
@@ -144,10 +145,10 @@ export class TreegraphChart extends BaseSeries {
     const dataLabels = this.config.dataLabels || {};
     const labelsEnabled = dataLabels.enabled !== false;
     const labelFontSize = (dataLabels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
-    const labelColor = dataLabels.color || (dataLabels.style?.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const labelColor = dataLabels.color || (dataLabels.style?.color as string) || this.autoLabelColor();
     const labelOffsetX = (dataLabels as any).x;
     const labelOffsetY = (dataLabels as any).y ?? 0;
-    const outline = parseTextOutline(dataLabels.style?.textOutline as any);
+    const outline = parseTextOutline(dataLabels.style?.textOutline as any, this.labelHaloColor());
 
     const root = this.buildRoot(rawData);
     if (!root) return;
@@ -159,16 +160,38 @@ export class TreegraphChart extends BaseSeries {
     const depthCount = Math.max(1, root.height);
     const crossSize = orientation === 'horizontal' ? plotArea.height : plotArea.width;
     const depthExtent = orientation === 'horizontal' ? plotArea.width : plotArea.height;
-    const levelGap = labelsEnabled
-      ? Math.min(160, (depthExtent * 0.5) / depthCount)
-      : depthExtent / depthCount;
+    const gapFor = (extent: number) => labelsEnabled
+      ? Math.min(160, (extent * 0.5) / depthCount)
+      : extent / depthCount;
+    const offsetX = labelOffsetX ?? (nodeRadius + 4);
+    const labelFontPx = parseFontSizePx(labelFontSize);
+    const labelWeight = String(dataLabels.style?.fontWeight ?? 'normal');
+    const nodeLabel = (d: any): string => String(d.data?.name ?? d.data?.id ?? '');
+
+    /**
+     * Branch labels extend toward the start, so the root's would fall outside the
+     * plot: shift the tree by whatever its widest-reaching branch label needs.
+     */
+    let startPad = 0;
+    if (orientation === 'horizontal' && labelsEnabled) {
+      const branches = root.descendants()
+        .filter((d: any) => d.children && nodeLabel(d))
+        .map((d: any) => ({ depth: d.depth, reach: measureTextWidth(nodeLabel(d), labelFontPx, labelWeight) + offsetX }));
+      /** Shifting narrows the levels, which can expose a deeper label; it settles at once in practice. */
+      for (let i = 0; i < 3; i++) {
+        const gap = gapFor(depthExtent - startPad);
+        startPad = Math.min(depthExtent * 0.33, Math.max(0, ...branches.map((b: any) => b.reach - b.depth * gap)));
+      }
+    }
+    if (orientation === 'horizontal') startPad = Math.max(startPad, nodeRadius + 1 - plotArea.x);
+    const levelGap = gapFor(depthExtent - startPad);
     const layout = useCluster ? cluster() : tree();
     layout.size([crossSize, levelGap * depthCount]);
     layout(root);
 
     this.assignColors(root, levels, colors);
 
-    const nodeX = (d: any) => orientation === 'horizontal' ? d.y : d.x;
+    const nodeX = (d: any) => orientation === 'horizontal' ? d.y + startPad : d.x;
     const nodeY = (d: any) => orientation === 'horizontal' ? d.x : d.y;
     const linkGen = orientation === 'horizontal'
       ? linkHorizontal<any, any>().x((d: any) => nodeX(d)).y((d: any) => nodeY(d))
@@ -202,12 +225,37 @@ export class TreegraphChart extends BaseSeries {
       .attr('stroke', (d: any) => markerFill ? d.__color : this.autoBorderColor())
       .attr('stroke-width', markerLineWidth ?? 1);
 
+    if (this.config.enableMouseTracking !== false) {
+      const indexOf = (d: any) => rawData.findIndex(row => String(row.id) === String(d.data?.id));
+      nodeGroup.selectAll<SVGCircleElement, any>('circle')
+        .style('cursor', this.config.cursor || 'pointer')
+        .on('mouseover', (event: MouseEvent, d: any) => {
+          select(event.currentTarget as SVGCircleElement).attr('r', nodeRadius + 2);
+          this.context.events.emit('point:mouseover', {
+            point: d.data, index: indexOf(d), series: this, event, plotX: nodeX(d), plotY: nodeY(d),
+          });
+        })
+        .on('mouseout', (event: MouseEvent, d: any) => {
+          select(event.currentTarget as SVGCircleElement).attr('r', nodeRadius);
+          this.context.events.emit('point:mouseout', { point: d.data, index: indexOf(d), series: this, event });
+        })
+        .on('click', (event: MouseEvent, d: any) => {
+          this.firePointClick(d.data, indexOf(d), event);
+        });
+    }
+
     if (labelsEnabled) {
       /**
        * Branch nodes label toward the start (their children sit on the far side),
        * leaves toward the end — so labels never collide with the next level.
        */
-      const offsetX = labelOffsetX ?? (nodeRadius + 4);
+      const chartRight = (this.context.chartWidth ?? plotArea.x + plotArea.width) - plotArea.x - 2;
+      const visibleLabel = (d: any): string => {
+        const full = nodeLabel(d);
+        if (orientation !== 'horizontal') return full;
+        const room = d.children ? nodeX(d) + plotArea.x - offsetX - 2 : chartRight - nodeX(d) - offsetX;
+        return fitTextToWidth(full, Math.max(0, room), labelFontPx, labelWeight);
+      };
       const text = nodeGroup.append('text')
         .attr('x', orientation === 'horizontal' ? (d: any) => d.children ? -offsetX : offsetX : 0)
         .attr('y', labelOffsetY)
@@ -216,7 +264,10 @@ export class TreegraphChart extends BaseSeries {
         .attr('font-size', labelFontSize)
         .attr('fill', labelColor)
         .style('pointer-events', 'none')
-        .text((d: any) => d.data?.name ?? d.data?.id ?? '');
+        .text(visibleLabel);
+      text.filter((d: any) => visibleLabel(d) !== nodeLabel(d))
+        .style('pointer-events', 'auto')
+        .append('title').text(nodeLabel);
       if (outline) {
         text.attr('stroke', outline.color)
           .attr('stroke-width', outline.width)

@@ -3,12 +3,15 @@
  * with shared data labels, selection, clipping, shadow, and inactive state support.
  */
 
-import { Selection } from 'd3-selection';
+import { pointer, select, type Selection } from 'd3-selection';
 import 'd3-transition';
-import type { InternalSeriesConfig, PointOptions, PlotArea, DataLabelOptions, DashStyleType } from '../types/options';
+import type { InternalSeriesConfig, SeriesOptions, PointOptions, PlotArea } from '../types/options';
 import type { AxisInstance } from '../axis/Axis';
 import { EventBus } from '../core/EventBus';
+import { OptionsParser } from '../core/OptionsParser';
 import { templateFormat, stripHtmlTags } from '../utils/format';
+import { correctFloat } from '../utils/math';
+import { resolveDashArray } from '../utils/dash';
 import {
   ENTRY_DATALABEL_DELAY,
   ENTRY_STAGGER_PER_ITEM,
@@ -16,7 +19,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../core/animationConstants';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, readableTextColor, parseFontSizePx, measureTextWidth } from '../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, readableTextColor, parseFontSizePx, measureTextWidth } from '../utils/chartText';
 
 export interface SeriesContext {
   plotArea: PlotArea;
@@ -30,6 +33,9 @@ export interface SeriesContext {
   plotGroup?: Selection<SVGGElement, unknown, null, undefined>;
   totalSeriesOfType?: number;
   indexInType?: number;
+  /** Side-by-side slots at each x value for a stacked column, and the one its stack takes. */
+  stackGroupCount?: number;
+  stackGroupIndex?: number;
   animate?: boolean;
   /** Positive-side running stack offset, also aliased as the plain offset for all-positive consumers (area/radar). */
   stackOffsets?: Map<number | string, number>;
@@ -41,6 +47,8 @@ export interface SeriesContext {
   allSeries?: BaseSeries[];
   inverted?: boolean;
   legendConfig?: { align?: string; layout?: string; verticalAlign?: string; [key: string]: any };
+  /** Distance from the plot bottom to a horizontal heatmap color axis. */
+  colorAxisOffset?: number;
   pane?: { size?: string | number; [key: string]: any };
   /** Chart background — lets labels drawn on it pick a readable color automatically. */
   backgroundColor?: string;
@@ -52,9 +60,11 @@ export interface SeriesContext {
  * Clicks already dispatched to a point. A point's own element handler runs
  * before the event bubbles to the shared svg/container listeners, so those use
  * this set to avoid firing the click a second time (for a nearby line point or
- * as a chart click).
+ * as a chart click). The finance and bio bundles carry their own copy of this
+ * module, so the set lives on `globalThis` for all of them to share.
  */
-export const handledClicks = new WeakSet<Event>();
+const HANDLED_CLICKS = Symbol.for('katucharts.handledClicks');
+export const handledClicks: WeakSet<Event> = ((globalThis as any)[HANDLED_CLICKS] ??= new WeakSet<Event>());
 
 function defineHidden(target: object, key: string, value: unknown): void {
   try {
@@ -66,30 +76,31 @@ function defineHidden(target: object, key: string, value: unknown): void {
 
 type AnimatedRedrawFn = (duration?: number) => void;
 
+/** A point in any format the `data` option takes. */
+export type PointInput = PointOptions | number | null | [string, number | null] | (number | null)[];
+
+/** What a series asks of the chart that owns it. */
+export interface SeriesHost {
+  /** `replay` lets the changed series run its entry animation again, as `setData` does. */
+  dataChanged(series: BaseSeries, duration: number, replay: boolean): void;
+  optionsChanged(series: BaseSeries, options: Partial<InternalSeriesConfig>, redraw: boolean): void;
+}
+
+export { DASH_STYLE_MAP, resolveDashArray } from '../utils/dash';
+
 export const STAGGER_MAX_POINTS = 500;
+
+/** Longest wait between the first and the last point of an entry animation. */
+const STAGGER_MAX_SPREAD = 500;
 
 export function staggerDelay(index: number, base: number, perItem: number, totalItems: number): number {
   if (totalItems > STAGGER_MAX_POINTS) return base;
-  return base + index * perItem;
+  return base + index * Math.min(perItem, STAGGER_MAX_SPREAD / Math.max(totalItems - 1, 1));
 }
 
-export const DASH_STYLE_MAP: Record<string, string> = {
-  'Solid': 'none',
-  'ShortDash': '6,2',
-  'ShortDot': '2,2',
-  'ShortDashDot': '6,2,2,2',
-  'ShortDashDotDot': '6,2,2,2,2,2',
-  'Dot': '2,6',
-  'Dash': '8,6',
-  'LongDash': '16,6',
-  'DashDot': '8,6,2,6',
-  'LongDashDot': '16,6,2,6',
-  'LongDashDotDot': '16,6,2,6,2,6',
-};
-
-export function resolveDashArray(style?: DashStyleType | string): string {
-  if (!style || style === 'Solid') return 'none';
-  return DASH_STYLE_MAP[style] || 'none';
+/** Wait of the last point of an entry animation of `totalItems` points. */
+export function staggerSpread(totalItems: number, perItem: number): number {
+  return staggerDelay(Math.max(totalItems - 1, 0), 0, perItem, totalItems);
 }
 
 export function brightenColor(color: string, amount: number): string {
@@ -116,10 +127,20 @@ export abstract class BaseSeries {
   protected group!: Selection<SVGGElement, unknown, null, undefined>;
   protected clipId?: string;
   protected selectedPoints: Set<number> = new Set();
+  /** What each selected mark looked like before, to put back when it is unselected. */
+  private unselectedStyles = new WeakMap<Element, Record<string, string | null>>();
   visible: boolean;
   data: PointOptions[];
   private _cachedExtents: { xMin: number; xMax: number; yMin: number; yMax: number } | null = null;
   private _onVisibilityChange?: AnimatedRedrawFn;
+  private _host?: SeriesHost;
+  /** The mark under the pointer, on series whose marks listen for themselves. */
+  protected hovered: { el: SVGElement; event: MouseEvent } | null = null;
+  private _afterAnimateTimer?: ReturnType<typeof setTimeout>;
+  /** Counts the changes made to the points, which may stay in the same array. */
+  dataVersion = 0;
+  /** Visibility chosen through `setVisible`, which outlives config rebuilds. */
+  userVisible?: boolean;
 
   constructor(config: InternalSeriesConfig) {
     this.config = config;
@@ -169,17 +190,56 @@ export abstract class BaseSeries {
 
     this.group
       .on('mouseenter', () => {
-        this.config.events?.mouseOver?.call(this, new Event('mouseOver'));
         this.context.events.emit('series:mouseenter', this);
       })
       .on('mouseleave', () => {
-        this.config.events?.mouseOut?.call(this, new Event('mouseOut'));
         this.context.events.emit('series:mouseleave', this);
       });
   }
 
   setOnVisibilityChange(fn: AnimatedRedrawFn): void {
     this._onVisibilityChange = fn;
+  }
+
+  setHost(host: SeriesHost | undefined): void {
+    this._host = host;
+  }
+
+  /**
+   * Returns the instance to the state of a newly created one with the current
+   * config, ready for `init`. The chart does this on a full redraw so the
+   * object users hold stays the series on screen.
+   */
+  reset(): void {
+    const { visible } = this;
+    const kept = this.viewState();
+    this.destroy();
+    delete (this as any).context;
+    delete (this as any).group;
+    this.adoptState(this.config);
+    Object.assign(this, kept);
+    this.visible = visible;
+  }
+
+  /** Fields holding what the reader did to the view (drill level, map position), which a redraw keeps. */
+  protected viewState(): object {
+    return {};
+  }
+
+  /** Takes over a new config. The type's constructor may adjust the config, so it runs on it first. */
+  adoptConfig(config: InternalSeriesConfig): void {
+    new (this.constructor as new (config: InternalSeriesConfig) => BaseSeries)(config);
+    this.config = config;
+    this.visible = config.visible !== false;
+    this.processData();
+  }
+
+  private adoptState(config: InternalSeriesConfig): void {
+    const fresh: any = new (this.constructor as new (config: InternalSeriesConfig) => BaseSeries)(config);
+    for (const key of Object.keys(fresh)) {
+      /** Function fields are handlers bound to their own instance. */
+      if (typeof fresh[key] !== 'function') (this as any)[key] = fresh[key];
+    }
   }
 
   processData(): void {
@@ -270,6 +330,63 @@ export abstract class BaseSeries {
   }
 
   /**
+   * Takes marks out of the joins to come while they leave. The hover of one ends
+   * here, as an element that is removed gets no mouseout.
+   */
+  protected retire<E extends SVGElement, D>(exit: Selection<E, D, any, any>): Selection<E, D, any, any> {
+    exit.filter(function () { return !!this.style.filter; })
+      .each(function () { this.dispatchEvent(new MouseEvent('mouseout')); });
+    return exit.on('mouseover mouseout click', null).attr('class', 'katucharts-leaving').style('pointer-events', 'none');
+  }
+
+  /** What the tooltip and the crosshair need to know about a mark. */
+  protected hoverPoint(d: PointOptions): { point: PointOptions; index: number; plotX: number; plotY: number } {
+    return { point: d, index: this.data.indexOf(d), plotX: 0, plotY: 0 };
+  }
+
+  /** Where the pointer is on the plot, for the tooltip of a mark too large or too bent to have one place. */
+  pointerPosition(event: MouseEvent): { plotX: number; plotY: number } {
+    const [plotX, plotY] = pointer(event, this.group.node());
+    return { plotX, plotY };
+  }
+
+  protected startHover(el: SVGElement, event: MouseEvent): void {
+    this.hovered = { el, event };
+    this.context.events.emit('point:mouseover', { ...this.hoverPoint(select<SVGElement, PointOptions>(el).datum()), series: this, event });
+  }
+
+  /** A mark that stays under the pointer through a redraw gets no new mouseover, though its point may have changed. */
+  refreshHover(): void {
+    if (!this.hovered) return;
+    if (!this.hovered.el.isConnected) return this.endHover();
+    const { el, event } = this.hovered;
+    this.context.events.emit('point:moved', { ...this.hoverPoint(select<SVGElement, PointOptions>(el).datum()), series: this, event });
+  }
+
+  /** Marks removed with their series get no mouseout either. */
+  private endHover(): void {
+    if (!this.hovered) return;
+    const { el, event } = this.hovered;
+    this.hovered = null;
+    const { point, index } = this.hoverPoint(select<SVGElement, PointOptions>(el).datum());
+    this.context.events.emit('point:mouseout', { point, index, series: this, event });
+  }
+
+  /** Dashes of a line already on screen, unless its entry is still using them to draw it. */
+  protected drawDashes(path: Selection<SVGPathElement, any, any, any>, dashStyle?: string): void {
+    if (Number(path.attr('stroke-dashoffset')) > 0) return;
+    path.attr('stroke-dasharray', resolveDashArray(dashStyle));
+  }
+
+  /**
+   * Whether drawing again with the same points, options, scales and stack only
+   * repeats what is on screen, so the chart can leave the series as it is.
+   */
+  get isRepeatable(): boolean {
+    return false;
+  }
+
+  /**
    * Update context (axes, grouping info) without re-init.
    */
   updateContext(partial: Partial<SeriesContext>): void {
@@ -283,6 +400,8 @@ export abstract class BaseSeries {
 
   setVisible(visible: boolean, animate = true): void {
     this.visible = visible;
+    this.userVisible = visible;
+    this.config.visible = visible;
 
     if (visible) {
       this.config.events?.show?.call(this, new Event('show'));
@@ -290,13 +409,22 @@ export abstract class BaseSeries {
       this.config.events?.hide?.call(this, new Event('hide'));
     }
 
+    if (!this.group) return;
+
+    for (const child of this.linkedSeries()) {
+      if (child.visible !== visible) child.setVisible(visible, animate);
+    }
+
+    const { group } = this;
+    /** A hide still running would leave the series out of sight after it is shown again. */
+    group.interrupt();
     if (animate && this._onVisibilityChange) {
       if (!visible) {
-        this.group
+        group
           .transition().duration(300)
           .attr('opacity', 0)
           .on('end', () => {
-            this.group.style('display', 'none' as any);
+            if (!this.visible) group.style('display', 'none' as any);
           });
       } else {
         this.group
@@ -309,6 +437,7 @@ export abstract class BaseSeries {
       this._onVisibilityChange(500);
     } else {
       this.group.style('display', visible ? '' : 'none');
+      if (visible) this.group.attr('opacity', this.config.opacity ?? 1);
     }
 
     this.context.events.emit('series:visibilityChanged', this, visible);
@@ -316,6 +445,23 @@ export abstract class BaseSeries {
 
   toggleVisible(): void {
     this.setVisible(!this.visible);
+  }
+
+  /** Series bound to this one through `linkedTo` (an id, `:previous` or `:next`), which show and hide with it. */
+  private linkedSeries(): BaseSeries[] {
+    const all = this.context.allSeries ?? [];
+    const masterFrom = (i: number, step: number): BaseSeries | undefined => {
+      let at = i + step;
+      while (all[at] && all[at].config.linkedTo != null) at += step;
+      return all[at];
+    };
+    return all.filter((s, i) => {
+      const { linkedTo } = s.config;
+      if (linkedTo == null || s === this) return false;
+      if (linkedTo === ':previous') return masterFrom(i, -1) === this;
+      if (linkedTo === ':next') return masterFrom(i, 1) === this;
+      return this.config.id === linkedTo;
+    });
   }
 
   getDataExtents(): { xMin: number; xMax: number; yMin: number; yMax: number } {
@@ -339,6 +485,15 @@ export abstract class BaseSeries {
     return this._cachedExtents;
   }
 
+  /**
+   * X distance one point occupies, for series drawn as bars: a linear or date
+   * axis keeps half of it free at each end so the outer bars stay inside the
+   * plot. 0 when a single point gives no distance; undefined for other series.
+   */
+  getPointRange(): number | undefined {
+    return undefined;
+  }
+
   getCategories(): string[] {
     return this.data
       .filter(p => p.name !== undefined)
@@ -346,6 +501,8 @@ export abstract class BaseSeries {
   }
 
   destroy(): void {
+    clearTimeout(this._afterAnimateTimer);
+    this.endHover();
     this.group?.remove();
   }
 
@@ -405,107 +562,110 @@ export abstract class BaseSeries {
   }
 
   /**
-   * Replace all data in the series and optionally trigger a redraw.
+   * Replace all data in the series and optionally trigger a redraw. Accepts the
+   * same formats as the `data` option.
    */
-  setData(data: PointOptions[], redraw = true, animation = true): void {
-    this.data = data;
-    this.config._processedData = data;
-    this._cachedExtents = null;
-    if (redraw) {
-      if (animation) {
-        this.animateUpdate(500);
-      } else {
-        this.redraw();
-      }
-      this.context.events.emit('series:dataChanged', this);
-    }
+  setData(data: SeriesOptions['data'], redraw = true, animation: boolean | { duration?: number } = true): void {
+    this.commitPoints(new OptionsParser().readData(data, this.config));
+    if (redraw) this.dataChanged(animation, 500, true);
   }
 
   /**
-   * Append a single point and optionally shift the oldest one off.
+   * Append a single point and optionally shift the oldest one off. A point
+   * without an x is placed after the last one.
    */
-  addPoint(point: PointOptions, redraw = true, shift = false, animation = true): void {
-    this.data.push(point);
-    this.config._processedData = this.data;
-    if (shift && this.data.length > 1) {
-      this.data.shift();
-      this.config._processedData = this.data;
-      this._cachedExtents = null;
-    } else if (this._cachedExtents) {
-      const ext = this._cachedExtents;
-      if (point.x !== undefined && point.x !== null) {
-        if (point.x < ext.xMin) ext.xMin = point.x;
-        if (point.x > ext.xMax) ext.xMax = point.x;
-      }
-      if (point.y !== undefined && point.y !== null) {
-        if (point.y < ext.yMin) ext.yMin = point.y;
-        if (point.y > ext.yMax) ext.yMax = point.y;
-      }
-    }
-    if (redraw) {
-      if (animation) {
-        this.animateUpdate(300);
-      } else {
-        this.redraw();
-      }
-      this.context.events.emit('series:dataChanged', this);
-    }
+  addPoint(point: PointInput, redraw = true, shift = false, animation: boolean | { duration?: number } = true): void {
+    this.appendPoints([point], shift);
+    if (redraw) this.dataChanged(animation, 300);
   }
 
   /**
    * Batch-append multiple points and optionally shift the oldest ones off.
    */
-  addPoints(points: PointOptions[], redraw = true, shift = false, animation = true): void {
-    for (const point of points) {
-      this.data.push(point);
-    }
-    if (shift && this.data.length > points.length) {
-      this.data.splice(0, points.length);
-    }
-    this.config._processedData = this.data;
-    this._cachedExtents = null;
-    if (redraw) {
-      if (animation) {
-        this.animateUpdate(300);
-      } else {
-        this.redraw();
-      }
-      this.context.events.emit('series:dataChanged', this);
-    }
+  addPoints(points: PointInput[], redraw = true, shift = false, animation: boolean | { duration?: number } = true): void {
+    this.appendPoints(points, shift);
+    if (redraw) this.dataChanged(animation, 300);
   }
 
   /**
    * Remove a point by index.
    */
-  removePoint(index: number, redraw = true, animation = true): void {
-    if (index >= 0 && index < this.data.length) {
-      this.data.splice(index, 1);
-      this.config._processedData = this.data;
-      this._cachedExtents = null;
-      if (redraw) {
-        if (animation) {
-          this.animateUpdate(300);
-        } else {
-          this.redraw();
+  removePoint(index: number, redraw = true, animation: boolean | { duration?: number } = true): void {
+    const points = this.rawPoints();
+    if (!(index >= 0 && index < points.length)) return;
+    points.splice(index, 1);
+    this.commitPoints(points);
+    if (redraw) this.dataChanged(animation, 300);
+  }
+
+  /**
+   * The points as given, before a series type derives what it draws from them
+   * (`this.data` holds bricks, averaged candles... for such types).
+   */
+  private rawPoints(): PointOptions[] {
+    return this.config._processedData ?? [];
+  }
+
+  private commitPoints(points: PointOptions[]): void {
+    const sorted = new OptionsParser().sortPoints(points, this.config);
+    this.config._processedData = sorted;
+    this.config.data = sorted;
+    (this.config as any)._dataChanged = true;
+    this.dataVersion++;
+    this.processData();
+  }
+
+  private appendPoints(added: PointInput[], shift: boolean): void {
+    const parser = new OptionsParser();
+    const points = this.rawPoints();
+    const extents = this._cachedExtents;
+    const before = points.length;
+    for (const point of added) points.push(parser.readNextPoint(point, points, this.config));
+    const appended = points.slice(before);
+    if (shift && before > 0) points.splice(0, added.length);
+    this.commitPoints(points);
+
+    /** Without a shift the known extents only grow, which spares a pass over the whole series. */
+    if (extents && !(shift && before > 0) && this.data === points) {
+      for (const { x, y } of appended) {
+        if (x !== undefined && x !== null) {
+          extents.xMin = Math.min(extents.xMin, x);
+          extents.xMax = Math.max(extents.xMax, x);
         }
-        this.context.events.emit('series:dataChanged', this);
+        if (y !== undefined && y !== null) {
+          extents.yMin = Math.min(extents.yMin, y);
+          extents.yMax = Math.max(extents.yMax, y);
+        }
       }
+      this._cachedExtents = extents;
     }
+  }
+
+  /** Has the chart draw the new data with its axes, or redraws alone when there is no chart. */
+  private dataChanged(animation: boolean | { duration?: number }, defaultDuration: number, replay = false): void {
+    const duration = animation === false ? 0
+      : typeof animation === 'object' && animation !== null ? animation.duration ?? defaultDuration : defaultDuration;
+    if (this._host) {
+      this._host.dataChanged(this, duration, replay);
+    } else if (this.group) {
+      if (duration > 0) this.animateUpdate(duration);
+      else this.redraw();
+    }
+    this.context?.events.emit('series:dataChanged', this);
   }
 
   /**
    * Merge new options into this series config and optionally redraw.
    */
   updateSeries(options: Partial<InternalSeriesConfig>, redraw = true): void {
-    Object.assign(this.config, options);
-    if (options.data) {
-      this.config._processedData = options.data as PointOptions[];
-      this.data = this.config._processedData;
-      this._cachedExtents = null;
+    if (this._host) {
+      this._host.optionsChanged(this, options, redraw);
+      return;
     }
-    if (redraw) {
-      this.redraw();
-    }
+    const { data, ...rest } = options;
+    Object.assign(this.config, rest);
+    if (data) this.commitPoints(new OptionsParser().readData(data, this.config));
+    if (redraw && this.group) this.redraw();
   }
 
   /**
@@ -513,37 +673,26 @@ export abstract class BaseSeries {
    * Override in subclasses for incremental rendering.
    */
   applyBatch(batch: { entries: { type: string; payload: any }[] }): void {
-    for (const entry of batch.entries) {
-      switch (entry.type) {
+    for (const { type, payload } of batch.entries) {
+      switch (type) {
         case 'setData':
-          this.data = entry.payload;
-          this.config._processedData = this.data;
+          this.setData(payload, false);
           break;
         case 'addPoint':
-          this.data.push(entry.payload.point);
-          if (entry.payload.shift && this.data.length > 1) {
-            this.data.shift();
-          }
+          this.addPoint(payload.point, false, payload.shift);
           break;
         case 'addPoints':
-          for (const p of entry.payload.points) {
-            this.data.push(p);
-          }
-          if (entry.payload.shift) {
-            this.data.splice(0, entry.payload.points.length);
-          }
+          this.addPoints(payload.points, false, payload.shift);
           break;
         case 'removePoint':
-          if (entry.payload.index >= 0 && entry.payload.index < this.data.length) {
-            this.data.splice(entry.payload.index, 1);
-          }
+          this.removePoint(payload.index, false);
+          break;
+        case 'updateSeries':
+          this.updateSeries(payload, false);
           break;
       }
     }
-    this.config._processedData = this.data;
-    this._cachedExtents = null;
-    this.redraw();
-    this.context.events.emit('series:dataChanged', this);
+    this.dataChanged(false, 0);
   }
 
   show(): void {
@@ -658,7 +807,8 @@ export abstract class BaseSeries {
     const hasComplete = !!animOpts?.complete;
 
     if (hasAfterAnimate || hasComplete) {
-      setTimeout(() => {
+      clearTimeout(this._afterAnimateTimer);
+      this._afterAnimateTimer = setTimeout(() => {
         this.config.events?.afterAnimate?.call(this, new Event('afterAnimate'));
         animOpts?.complete?.();
       }, delay);
@@ -691,7 +841,7 @@ export abstract class BaseSeries {
         percentage: (d as any)._percentage ?? (d as any).percentage,
       }));
     } else {
-      text = String(d.y);
+      text = String(typeof d.y === 'number' ? correctFloat(d.y) : d.y);
     }
 
     let htmlColor: string | undefined;
@@ -749,7 +899,7 @@ export abstract class BaseSeries {
     getX: (d: PointOptions, i: number) => number,
     getY: (d: PointOptions, i: number) => number,
     getPlacement?: (d: PointOptions, i: number, textWidth: number) => { x: number; anchor: 'start' | 'middle' | 'end' } | null,
-    defaultDy = -10
+    defaultDy: number | ((d: PointOptions, i: number) => number) = -10
   ): void {
     const dlConfig = this.config.dataLabels;
     if (!dlConfig?.enabled) return;
@@ -788,7 +938,7 @@ export abstract class BaseSeries {
       }
 
       const px = getX(d, i) + (merged.x ?? 0);
-      const py = getY(d, i) + (merged.y ?? defaultDy);
+      const py = getY(d, i) + (merged.y ?? (typeof defaultDy === 'function' ? defaultDy(d, i) : defaultDy));
 
       const style = merged.style || {};
       const fontPx = parseFontSizePx((style.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);
@@ -855,7 +1005,7 @@ export abstract class BaseSeries {
       if (this.context.animate && merged.defer !== false) {
         label.attr('opacity', 0)
           .transition()
-          .delay(ENTRY_DATALABEL_DELAY + i * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(i, ENTRY_DATALABEL_DELAY, ENTRY_STAGGER_PER_ITEM, this.data.length))
           .duration(400).ease(EASE_ENTRY)
           .attr('opacity', 1);
       }
@@ -894,13 +1044,23 @@ export abstract class BaseSeries {
 
   protected applySelectStyle(element: Selection<any, any, any, any>): void {
     const selectState = this.config.states?.select;
+    const node = element.node() as Element | null;
+    if (node) {
+      this.unselectedStyles.set(node, Object.fromEntries(
+        ['fill', 'stroke', 'stroke-width'].map(name => [name, node.getAttribute(name)]),
+      ));
+    }
     if (selectState?.color) element.attr('fill', selectState.color);
     if (selectState?.borderColor) element.attr('stroke', selectState.borderColor);
     if (selectState?.borderWidth !== undefined) element.attr('stroke-width', selectState.borderWidth);
   }
 
   protected clearSelectStyle(element: Selection<any, any, any, any>): void {
-    element.attr('fill', null).attr('stroke', null).attr('stroke-width', null);
+    const node = element.node() as Element | null;
+    const before = node && this.unselectedStyles.get(node);
+    if (!before) return;
+    for (const [name, value] of Object.entries(before)) element.attr(name, value);
+    this.unselectedStyles.delete(node);
   }
 
   protected attachPointEvents(
@@ -910,9 +1070,6 @@ export abstract class BaseSeries {
   ): void {
     if (this.config.enableMouseTracking === false) return;
 
-    const pointEvents = point.events || {};
-    const seriesPointEvents = this.config.point?.events || {};
-
     element
       .on('mouseover', (event: MouseEvent) => {
         this.context.events.emit('point:mouseover', {
@@ -920,13 +1077,9 @@ export abstract class BaseSeries {
           plotX: this.context.xAxis.getPixelForValue(point.x ?? index),
           plotY: this.context.yAxis.getPixelForValue(point.y ?? 0),
         });
-        pointEvents.mouseOver?.call(point, event);
-        seriesPointEvents.mouseOver?.call(point, event);
       })
       .on('mouseout', (event: MouseEvent) => {
         this.context.events.emit('point:mouseout', { point, index, series: this, event });
-        pointEvents.mouseOut?.call(point, event);
-        seriesPointEvents.mouseOut?.call(point, event);
       })
       .on('click', (event: MouseEvent) => {
         if (this.firePointClick(point, index, event)) this.handlePointSelect(element, point, index, event);

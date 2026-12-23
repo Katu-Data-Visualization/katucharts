@@ -1,9 +1,10 @@
 import { symbol as d3Symbol, symbolCircle, symbolSquare, symbolDiamond, symbolTriangle, symbolTriangle2, symbolCross } from 'd3-shape';
 import 'd3-transition';
-import { BaseSeries } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, measureTextWidth } from '../../utils/chartText';
+import { ganttRow } from '../../utils/ganttRows';
+import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, measureTextWidth, fitTextToWidth } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -35,6 +36,12 @@ interface TimelineNode {
   marker: any;
 }
 
+/** Line height of the labels, in font sizes. */
+const LABEL_LINE_HEIGHT = 1.28;
+
+/** Least distance between neighbouring labels. */
+const LABEL_GAP = 8;
+
 interface LabelLine {
   text: string;
   bold: boolean;
@@ -57,6 +64,7 @@ interface LabelBounds {
  */
 export class TimelineChart extends BaseSeries {
   private nodes: TimelineNode[] = [];
+  private labelLines: LabelLine[][] = [];
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -84,13 +92,90 @@ export class TimelineChart extends BaseSeries {
 
     const inverted = !!this.context.inverted;
     this.nodes = this.layoutNodes(inverted);
+    this.layoutLabels(inverted);
 
     this.renderBaseline(inverted);
     this.nodes.forEach(node => this.renderNode(node, inverted));
 
     if (this.context.animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
+  }
+
+  /**
+   * Label lines per node. Labels keep their natural width unless they would run
+   * out of the plot or into the next label on the same side; then every label of
+   * that side is wrapped to the room it has.
+   */
+  private layoutLabels(inverted: boolean): void {
+    const dlCfg = this.config.dataLabels || {};
+    this.labelLines = this.nodes.map(node => this.buildLabelLines(node.point, node.index));
+    if (dlCfg.enabled === false) return;
+    const { plotArea } = this.context;
+    const frame = this.labelFrame();
+    const boxWidth = (lines: LabelLine[]): number =>
+      Math.max(0, ...lines.map(l => measureTextWidth(l.text, this.labelFontPx(), l.bold ? 'bold' : 'normal'))) + frame * 2;
+
+    for (const side of [1, -1]) {
+      const own = this.nodes.filter(node => node.side === side);
+      if (inverted) {
+        for (const node of own) {
+          const room = plotArea.width / 2 - node.radius - (dlCfg.distance ?? 22);
+          if (boxWidth(this.labelLines[node.index]) > room) this.wrapLabel(node.index, room - frame * 2);
+        }
+        continue;
+      }
+      let previousEnd = -Infinity;
+      let collides = false;
+      for (const node of own) {
+        const width = boxWidth(this.labelLines[node.index]);
+        const start = this.clampLabelStart(node.cx - width / 2, width);
+        if (width > plotArea.width || start < previousEnd) collides = true;
+        previousEnd = start + width;
+      }
+      if (!collides) continue;
+      const slot = own.length > 1 ? own[1].cx - own[0].cx : plotArea.width;
+      /** The outer labels are pushed inwards by the plot edge, which leaves them less than a slot. */
+      const room = Math.min(slot - LABEL_GAP, (this.nodes[0].cx + slot - LABEL_GAP) * 2 / 3, plotArea.width);
+      for (const node of own) this.wrapLabel(node.index, room - frame * 2);
+    }
+  }
+
+  private wrapLabel(index: number, maxWidth: number): void {
+    const fontPx = this.labelFontPx();
+    const room = Math.max(maxWidth, fontPx * 2);
+    this.labelLines[index] = this.labelLines[index].flatMap(({ text, bold }) => {
+      const weight = bold ? 'bold' : 'normal';
+      const lines: string[] = [];
+      for (const word of text.split(/\s+/)) {
+        const joined = lines.length > 0 ? `${lines[lines.length - 1]} ${word}` : word;
+        if (lines.length > 0 && measureTextWidth(joined, fontPx, weight) <= room) lines[lines.length - 1] = joined;
+        else lines.push(fitTextToWidth(word, room, fontPx, weight));
+      }
+      return lines.map(line => ({ text: line, bold }));
+    });
+  }
+
+  private clampLabelStart(start: number, width: number): number {
+    return Math.max(0, Math.min(start, this.context.plotArea.width - width));
+  }
+
+  /** Middle of a label beside its node, moved so that the first and last lines stay in the plot. */
+  private clampLabelMiddle(middle: number, textHeight: number): number {
+    const half = textHeight / 2 + this.labelFrame();
+    return Math.max(half, Math.min(middle, this.context.plotArea.height - half));
+  }
+
+  private labelFontPx(): number {
+    return parseFontSizePx((this.config.dataLabels?.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);
+  }
+
+  /** Space the box adds on each side of the text. */
+  private labelFrame(): number {
+    const dlCfg = this.config.dataLabels || {};
+    const borderWidth = (dlCfg.borderWidth as number | undefined) ?? 1.5;
+    if (!borderWidth && (dlCfg.backgroundColor ?? 'none') === 'none') return 0;
+    return (dlCfg.padding ?? 5) + borderWidth / 2;
   }
 
   private layoutNodes(inverted: boolean): TimelineNode[] {
@@ -168,7 +253,7 @@ export class TimelineChart extends BaseSeries {
     if (this.context.animate) {
       g.attr('opacity', 0)
         .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-        .delay(node.index * ENTRY_STAGGER_PER_ITEM)
+        .delay(staggerDelay(node.index, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('opacity', 1);
     }
   }
@@ -189,7 +274,7 @@ export class TimelineChart extends BaseSeries {
       if (animate) {
         c.attr('r', 0)
           .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-          .delay(node.index * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(node.index, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
           .attr('r', node.radius);
       } else {
         c.attr('r', node.radius);
@@ -244,16 +329,19 @@ export class TimelineChart extends BaseSeries {
     const dlCfg = this.config.dataLabels || {};
     if (dlCfg.enabled === false) return null;
 
-    const lines = this.buildLabelLines(node.point, node.index);
+    const lines = this.labelLines[node.index];
     if (!lines.length) return null;
 
     const style = dlCfg.style || {};
-    const fontPx = parseFontSizePx((style.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);
-    const lineHeight = fontPx * 1.28;
+    const fontPx = this.labelFontPx();
+    const lineHeight = fontPx * LABEL_LINE_HEIGHT;
     const labelColor = dlCfg.color || (style.color as string) || this.autoLabelColor();
     const gap = node.radius + (dlCfg.distance ?? 22);
-    const anchorX = inverted ? node.cx + node.side * gap : node.cx;
-    const anchorY = inverted ? node.cy : node.cy + node.side * gap;
+    const width = Math.max(...lines.map(l => measureTextWidth(l.text, fontPx, l.bold ? 'bold' : 'normal'))) + this.labelFrame() * 2;
+    const anchorX = inverted
+      ? node.cx + node.side * gap
+      : this.clampLabelStart(node.cx - width / 2, width) + width / 2;
+    const anchorY = inverted ? this.clampLabelMiddle(node.cy, lines.length * lineHeight) : node.cy + node.side * gap;
     const textAnchor = inverted ? (node.side > 0 ? 'start' : 'end') : 'middle';
 
     const text = g.append('text')
@@ -264,7 +352,7 @@ export class TimelineChart extends BaseSeries {
 
     const count = lines.length;
     lines.forEach((line, k) => {
-      const lineY = this.labelLineY(anchorY, k, count, lineHeight, node.side, inverted, node.cy);
+      const lineY = this.labelLineY(anchorY, k, count, lineHeight, node.side, inverted);
       text.append('tspan')
         .attr('x', anchorX)
         .attr('y', lineY)
@@ -278,10 +366,10 @@ export class TimelineChart extends BaseSeries {
 
   private labelLineY(
     anchorY: number, k: number, count: number, lineHeight: number,
-    side: 1 | -1, inverted: boolean, cy: number
+    side: 1 | -1, inverted: boolean
   ): number {
     if (inverted) {
-      return cy - ((count - 1) / 2) * lineHeight + k * lineHeight;
+      return anchorY - ((count - 1) / 2) * lineHeight + k * lineHeight;
     }
     return side < 0
       ? anchorY - (count - 1 - k) * lineHeight
@@ -363,8 +451,6 @@ export class TimelineChart extends BaseSeries {
 
   private attachNodeEvents(node: TimelineNode): void {
     if (this.config.enableMouseTracking === false) return;
-    const pointEvents = node.point.events || {};
-    const seriesPointEvents = this.config.point?.events || {};
 
     node.group
       .style('cursor', this.config.cursor || 'pointer')
@@ -376,16 +462,12 @@ export class TimelineChart extends BaseSeries {
           point: node.point, index: node.index, series: this, event,
           plotX: node.cx, plotY: node.cy,
         });
-        pointEvents.mouseOver?.call(node.point, event);
-        seriesPointEvents.mouseOver?.call(node.point, event);
       })
       .on('mouseout', (event: MouseEvent) => {
         this.bumpMarker(node, node.radius);
         node.group.style('filter', '');
         this.restoreOpacity();
         this.context.events.emit('point:mouseout', { point: node.point, index: node.index, series: this, event });
-        pointEvents.mouseOut?.call(node.point, event);
-        seriesPointEvents.mouseOut?.call(node.point, event);
       })
       .on('click', (event: MouseEvent) => {
         this.firePointClick(node.point, node.index, event);
@@ -433,10 +515,10 @@ export class GanttChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, plotArea, colors } = this.context;
+    const { xAxis, colors } = this.context;
     const data = this.data;
-    const barHeight = Math.min(25, (plotArea.height / Math.max(data.length, 1)) * 0.7);
-    const rowHeight = plotArea.height / Math.max(data.length, 1);
+    const { rowHeight, rowCenter } = this.rowGeometry();
+    const barHeight = Math.min(25, rowHeight * 0.7);
 
     data.forEach((d, i) => {
       const start = (d as any).start ?? d.x ?? 0;
@@ -451,7 +533,7 @@ export class GanttChart extends BaseSeries {
       }
       const x1 = xAxis.getPixelForValue(start);
       const x2 = xAxis.getPixelForValue(end);
-      const y = i * rowHeight + (rowHeight - barHeight) / 2;
+      const y = rowCenter(d, i) - barHeight / 2;
       const color = d.color || colors[i % colors.length];
       const barWidth = x2 - x1;
       const finalWidth = x2 === x1 ? 0 : Math.max(1, barWidth);
@@ -466,31 +548,7 @@ export class GanttChart extends BaseSeries {
         .attr('fill', color)
         .attr('stroke', 'none');
 
-      const taskName = d.name || '';
-      const maxTextWidth = Math.max(0, barWidth - 8);
-      const fontSize = 10;
-      let truncatedName = taskName;
-
-      if (maxTextWidth > 0 && measureTextWidth(taskName, fontSize) > maxTextWidth) {
-        for (let i = taskName.length; i > 0; i--) {
-          const candidate = taskName.substring(0, i) + '…';
-          if (measureTextWidth(candidate, fontSize) <= maxTextWidth) {
-            truncatedName = candidate;
-            break;
-          }
-        }
-        if (measureTextWidth(truncatedName, fontSize) > maxTextWidth) {
-          truncatedName = '…';
-        }
-      }
-
-      this.group.append('text')
-        .attr('x', x1 + 4)
-        .attr('y', y + barHeight / 2)
-        .attr('dy', '0.35em')
-        .attr('font-size', '10px')
-        .attr('fill', '#fff')
-        .text(truncatedName);
+      this.renderTaskName(String(d.name ?? ''), x1, x1 + finalWidth, y + barHeight / 2);
 
       el.style('cursor', 'pointer');
       el.on('mouseover', (event: MouseEvent) => {
@@ -514,6 +572,64 @@ export class GanttChart extends BaseSeries {
         this.firePointClick(d, i, event);
       });
     });
+  }
+
+  /** With categories the rows are the slots of the y axis; without, the used ones fill the plot from the top. */
+  private rowGeometry(): { rowHeight: number; rowCenter: (d: PointOptions, i: number) => number } {
+    const { plotArea, allSeries } = this.context;
+    const yAxis = this.context.yAxis as any;
+    const categories: string[] | undefined = yAxis?.config?.categories;
+    if (categories && categories.length > 0 && typeof yAxis.getBandwidth === 'function') {
+      return {
+        rowHeight: yAxis.getBandwidth(),
+        rowCenter: (d, i) => yAxis.getPixelForValue(ganttRow(d, i, categories)),
+      };
+    }
+    let first = Infinity;
+    let last = 0;
+    for (const s of allSeries ?? [this]) {
+      if (!(s instanceof GanttChart) || !s.visible) continue;
+      s.data.forEach((d, i) => {
+        const row = ganttRow(d, i);
+        first = Math.min(first, row);
+        last = Math.max(last, row);
+      });
+    }
+    if (first === Infinity) first = 0;
+    const rowHeight = plotArea.height / (last - first + 1);
+    return { rowHeight, rowCenter: (d, i) => (ganttRow(d, i) - first + 0.5) * rowHeight };
+  }
+
+  /**
+   * Task name inside its bar, or beside the bar when it does not fit there and
+   * the row has room; shortened (full name on hover) only when neither works.
+   */
+  private renderTaskName(name: string, x1: number, x2: number, y: number): void {
+    if (!name) return;
+    const pad = 4;
+    const fontPx = 10;
+    const width = measureTextWidth(name, fontPx);
+    const inside = x2 - x1 - pad * 2;
+    const { plotArea, chartWidth } = this.context;
+    /** The plot clip lets content run a little past the plot; stay inside both it and the chart. */
+    const rightEdge = Math.min(plotArea.width + 20, (chartWidth ?? Infinity) - plotArea.x - 2);
+
+    const text = this.group.append('text')
+      .attr('class', 'katucharts-gantt-label')
+      .attr('y', y)
+      .attr('dy', '0.35em')
+      .attr('font-size', `${fontPx}px`);
+
+    if (width <= inside) {
+      text.attr('x', x1 + pad).attr('fill', '#fff').text(name);
+    } else if (x2 + pad + width <= rightEdge) {
+      text.attr('x', x2 + pad).attr('fill', this.autoLabelColor()).text(name);
+    } else if (x1 - pad - width >= 0) {
+      text.attr('x', x1 - pad).attr('text-anchor', 'end').attr('fill', this.autoLabelColor()).text(name);
+    } else {
+      text.attr('x', x1 + pad).attr('fill', '#fff').text(fitTextToWidth(name, Math.max(0, inside), fontPx));
+      text.append('title').text(name);
+    }
   }
 
   getDataExtents() {

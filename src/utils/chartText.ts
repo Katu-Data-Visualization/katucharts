@@ -57,6 +57,17 @@ export function readableTextColor(background: string | undefined, override?: str
   return lightContrast >= darkContrast ? AUTO_LIGHT_TEXT_COLOR : AUTO_DARK_TEXT_COLOR;
 }
 
+/**
+ * Whether default dark text would be unreadable on this chart background.
+ * Unset, unparseable and mostly transparent backgrounds count as light, because
+ * what shows through them is the page.
+ */
+export function isDarkBackground(background: string | undefined): boolean {
+  const c = background ? d3Color(background)?.rgb() : null;
+  if (!c || isNaN(c.r) || c.opacity < 0.5) return false;
+  return readableTextColor(background) === AUTO_LIGHT_TEXT_COLOR;
+}
+
 function getRootFontSize(): number {
   if (typeof document === 'undefined') return 16;
   const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -109,6 +120,9 @@ export function setMeasureFontFamily(family: string | undefined): void {
   if (family && family.trim()) _measureFontFamily = family.trim();
 }
 
+/** Font of axis labels without one of their own: the axis sets it on their group, whatever the page uses. */
+export const AXIS_FONT_FAMILY = 'sans-serif';
+
 /**
  * Measure the rendered width of a text string using canvas 2d measureText.
  * Falls back to `length * fontPx * 0.62` when running in a non-DOM env.
@@ -118,4 +132,19 @@ export function measureTextWidth(text: string, fontPx: number, fontWeight: strin
   if (!ctx) return text.length * fontPx * 0.62;
   ctx.font = `${fontWeight} ${fontPx}px ${fontFamily || _measureFontFamily}`;
   return ctx.measureText(text).width;
+}
+
+/** Shortens `text` with an ellipsis so it renders within `maxWidth`; returned untouched when it already fits. */
+export function fitTextToWidth(text: string, maxWidth: number, fontPx: number, fontWeight: string = 'normal'): string {
+  if (measureTextWidth(text, fontPx, fontWeight) <= maxWidth) return text;
+  const chars = Array.from(text);
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = chars.slice(0, mid).join('').trimEnd() + '\u2026';
+    if (measureTextWidth(candidate, fontPx, fontWeight) <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return chars.slice(0, lo).join('').trimEnd() + '\u2026';
 }

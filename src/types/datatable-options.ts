@@ -11,7 +11,8 @@ export type SortDirection = 'asc' | 'desc' | null;
 export type FilterType =
   | 'text' | 'number' | 'select' | 'multiselect' | 'faceted'
   | 'boolean' | 'date' | 'daterange' | 'numberrange';
-export type SelectionMode = 'none' | 'single' | 'multi';
+/** `'multiple'` is accepted as an alias of `'multi'`. */
+export type SelectionMode = 'none' | 'single' | 'multi' | 'multiple';
 export type PinDirection = 'left' | 'right' | null;
 export type DensityMode = 'compact' | 'normal' | 'comfortable';
 export type LayoutStyle = 'default' | 'bordered' | 'minimal' | 'striped-dark';
@@ -123,12 +124,12 @@ export interface ColumnDefinition {
   resizable?: boolean;
   reorderable?: boolean;
   pinned?: PinDirection;
-  formatter?: (this: FormatterContext) => string;
+  formatter?: (this: FormatterContext, value: any, row: any) => string;
   headerFormatter?: (this: { column: ColumnDefinition }) => string;
   comparator?: (a: any, b: any) => number;
   filterType?: FilterType;
   filterOptions?: any[];
-  cellStyle?: CSSObject | ((this: CellStyleContext) => CSSObject);
+  cellStyle?: CSSObject | ((this: CellStyleContext, value: any, row: any) => CSSObject);
   cellClass?: string | ((this: { value: any; row: any }) => string);
   headerStyle?: CSSObject;
   editable?: boolean;
@@ -164,12 +165,15 @@ export interface ColumnDefinition {
 export interface DataTableEventsOptions {
   load?: (this: any, event: Event) => void;
   dataLoad?: (this: any, event: { data: any[] }) => void;
+  /** A server-side request or `loadFromUrl` failed. */
+  error?: (this: any, event: { error: any; url?: string }) => void;
   rowClick?: (this: any, event: { row: any; rowIndex: number; originalEvent: MouseEvent }) => void;
   cellClick?: (this: any, event: {
     value: any; row: any; column: ColumnDefinition;
     rowIndex: number; colIndex: number; originalEvent: MouseEvent;
   }) => void;
   rowDblClick?: (this: any, event: { row: any; rowIndex: number; originalEvent: MouseEvent }) => void;
+  /** `selected` holds indices into `getData()`; `added` and `removed` hold the row records. */
   selectionChange?: (this: any, event: { selected: any[]; added: any[]; removed: any[] }) => void;
   sortChange?: (this: any, event: {
     column: string; direction: SortDirection;
@@ -191,6 +195,8 @@ export interface PaginationOptions {
   enabled?: boolean;
   pageSize?: number;
   pageSizes?: number[];
+  /** Alias of `pageSizes`. */
+  pageSizeOptions?: number[];
   position?: 'top' | 'bottom' | 'both';
   showPageSizeSelector?: boolean;
   showPageInfo?: boolean;
@@ -450,6 +456,8 @@ export interface FilteringOptions {
 }
 
 export interface SelectionOptions {
+  /** `false` turns selection off; `true` without a `mode` allows several rows. */
+  enabled?: boolean;
   mode?: SelectionMode;
   checkbox?: boolean;
   selectAll?: boolean;
@@ -490,6 +498,8 @@ export interface DataTableOptions {
   contextMenu?: ContextMenuOptions;
   toolbar?: ToolbarOptions;
   exporting?: ExportTableOptions;
+  /** Alias of `exporting`. */
+  export?: ExportTableOptions;
   serverSide?: ServerSideOptions;
   headerGroups?: HeaderGroupDefinition[];
 
@@ -530,6 +540,10 @@ export interface InternalColumnDef extends ColumnDefinition {
   _index: number;
   _computedWidth: number;
   _explicitWidth?: boolean;
+  /** The definition gave no `type`, so values are compared by their own kind. */
+  _untyped?: boolean;
+  /** The user dragged the column to its current width. */
+  _resized?: boolean;
   _visible: boolean;
   _sortDirection: SortDirection;
   _sortPriority: number;
@@ -540,13 +554,17 @@ export interface InternalColumnDef extends ColumnDefinition {
 export interface ProcessedRow {
   _type: 'data' | 'group-header' | 'group-footer' | 'detail';
   _index: number;
+  /** Index of the record in the source data; -1 for group headers and tree children. */
   _originalIndex: number;
+  /** Position path of a tree row, e.g. `'0.2'`. Other rows are identified by `_originalIndex`. */
+  _rowId?: string;
   _data: any;
   _depth: number;
   _groupValue?: any;
   _groupColumn?: string;
   _groupCount?: number;
   _expanded?: boolean;
+  _detailOpen?: boolean;
   _selected?: boolean;
   _children?: ProcessedRow[];
   _parentKey?: string;
@@ -559,6 +577,12 @@ export interface ProcessedResult {
   totalAll: number;
   aggregates: Record<string, Record<string, any>>;
   groups?: GroupInfo[];
+  /** Rows to page through: collapsed groups count as one, expanded tree children as one each. */
+  pageableRows: number;
+  /** The requested page, clamped to the pages that exist. */
+  page: number;
+  /** Display position of the first entry of `rows`; non-zero when scrolling virtually. */
+  startIndex: number;
 }
 
 export interface GroupInfo {

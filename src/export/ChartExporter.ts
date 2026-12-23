@@ -8,9 +8,37 @@
  */
 
 import type { SVGRenderer } from '../core/SVGRenderer';
-import type { InternalConfig, KatuChartsOptions, ExportingOptions } from '../types/options';
+import type { InternalConfig, ExportingOptions } from '../types/options';
 import type { BaseSeries } from '../series/BaseSeries';
-import { ExportModule } from './Export';
+import { CategoryAxis } from '../axis/Axis';
+import { dateFormat, escapeHtml, getUseUTC, setUseUTC } from '../utils/format';
+import { ExportModule, type ExportPoint, type ExportSeries } from './Export';
+
+const OHLC_KEYS = ['open', 'high', 'low', 'close'];
+const RANGE_KEYS = ['low', 'high'];
+const HEATMAP_KEYS = ['y', 'value'];
+const FLOW_KEYS = ['from', 'to', 'weight'];
+
+/** Point fields that hold the values of series whose points are not just a `y`. */
+const VALUE_KEYS: Record<string, string[]> = {
+  arearange: RANGE_KEYS,
+  areasplinerange: RANGE_KEYS,
+  columnrange: RANGE_KEYS,
+  candlestick: OHLC_KEYS,
+  ohlc: OHLC_KEYS,
+  heikinashi: OHLC_KEYS,
+  hollowcandlestick: OHLC_KEYS,
+  boxplot: ['low', 'q1', 'median', 'q3', 'high'],
+  bubble: ['y', 'z'],
+  heatmap: HEATMAP_KEYS,
+  clusteredheatmap: HEATMAP_KEYS,
+  sankey: FLOW_KEYS,
+  dependencywheel: FLOW_KEYS,
+  networkgraph: FLOW_KEYS,
+  flowmap: FLOW_KEYS,
+};
+
+const DEFAULT_CSV_DATE_FORMAT = '%Y-%m-%d %H:%M:%S';
 
 export interface ExporterHost {
   getRenderer(): SVGRenderer;
@@ -237,11 +265,51 @@ export class ChartExporter {
     }
   }
 
-  getSeriesDataForExport(): { name: string; data: { x?: any; y?: any; name?: string }[] }[] {
-    return this.host.getSeriesInstances().map(s => ({
-      name: s.config.name || `Series ${s.config.index + 1}`,
-      data: s.data.map(d => ({ x: d.x, y: d.y, name: d.name })),
-    }));
+  getSeriesDataForExport(): ExportSeries[] {
+    const options = this.host.getOptions();
+    const chartUseUTC = getUseUTC();
+    setUseUTC(options.time?.useUTC ?? chartUseUTC);
+    try {
+      return this.host.getSeriesInstances().map(s => this.getExportSeries(s, options));
+    } finally {
+      setUseUTC(chartUseUTC);
+    }
+  }
+
+  private getExportSeries(series: BaseSeries, options: InternalConfig): ExportSeries {
+    const { config } = series;
+    const xAxis = options.xAxis[config._xAxisIndex ?? 0];
+    const yCategories = options.yAxis[config._yAxisIndex ?? 0]?.categories;
+    const dateFormatStr = options.exporting.csv?.dateFormat ?? DEFAULT_CSV_DATE_FORMAT;
+    const valueKeys = VALUE_KEYS[config._internalType];
+
+    const categoryOf = (x: any): string | undefined => {
+      if (typeof x !== 'number') return undefined;
+      if (xAxis?.type === 'datetime') return dateFormat(dateFormatStr, x);
+      const axis = series.xAxis;
+      const category = xAxis?.categories?.[x] ?? (axis instanceof CategoryAxis ? axis.getCategoryName(x) : undefined);
+      // Categories padded to the data are zero-width text; the index says more.
+      return String(category ?? '').replace(/\u200b/g, '') || undefined;
+    };
+
+    return {
+      name: config.name || `Series ${config.index + 1}`,
+      valueKeys,
+      data: series.data.map((d): ExportPoint => {
+        const point: ExportPoint = { x: d.x, name: d.name, category: categoryOf(d.x) };
+        if (!valueKeys) {
+          point.y = d.y !== undefined ? d.y : d.value ?? d.weight;
+          return point;
+        }
+        for (const key of valueKeys) point[key] = d[key];
+        if (valueKeys === HEATMAP_KEYS) {
+          point.y = yCategories?.[d.y as number] ?? d.y;
+          point.value = d.value ?? d.z;
+        }
+        if (valueKeys === FLOW_KEYS) point.weight = d.weight ?? d.value ?? d.y;
+        return point;
+      }),
+    };
   }
 
   exportXLS(filename: string): void {
@@ -250,7 +318,9 @@ export class ChartExporter {
     for (const row of rows) {
       html += '<tr>';
       for (const cell of row) {
-        html += `<td>${cell ?? ''}</td>`;
+        // Text a spreadsheet would run as a formula is marked as text.
+        const isFormula = typeof cell === 'string' && /^\s*[=+\-@]/.test(cell) && isNaN(Number(cell));
+        html += `<td${isFormula ? ` style="mso-number-format:'\\@'"` : ''}>${escapeHtml(cell ?? '')}</td>`;
       }
       html += '</tr>';
     }
@@ -299,23 +369,5 @@ export class ChartExporter {
     const svg = this.getInlinedSVG();
     ExportModule.print(svg, this.host.getOptions().exporting.printMaxWidth);
     this.host.fireEvent('afterPrint');
-  }
-
-  optionsToExternal(): KatuChartsOptions {
-    const o = this.host.getOptions();
-    return {
-      chart: o.chart,
-      title: o.title,
-      subtitle: o.subtitle,
-      xAxis: o.xAxis,
-      yAxis: o.yAxis,
-      colorAxis: o.colorAxis,
-      series: o.series,
-      tooltip: o.tooltip,
-      legend: o.legend,
-      plotOptions: o.plotOptions,
-      credits: o.credits,
-      colors: o.colors,
-    };
   }
 }

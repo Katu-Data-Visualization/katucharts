@@ -5,11 +5,11 @@
  * grouping/groupPadding/pointPadding, data labels, and animated updates.
  */
 
-import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries, resolveDashArray, staggerDelay } from '../BaseSeries';
+import { BaseSeries, resolveDashArray, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
 import { resolveFillPaint } from '../../utils/gradient';
+import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from './pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -30,7 +30,7 @@ export class BoxPlotChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const color = this.getColor();
     const data = this.data;
     const animate = this.context.animate;
@@ -70,6 +70,7 @@ export class BoxPlotChart extends BaseSeries {
 
       const g = this.group.append('g')
         .attr('class', 'katucharts-boxplot-point')
+        .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .style('cursor', this.config.cursor || 'pointer');
 
       const lowerStem = g.append('line')
@@ -126,7 +127,7 @@ export class BoxPlotChart extends BaseSeries {
         box
           .attr('y', midY).attr('height', 0)
           .transition().duration(dur).ease(EASE_ENTRY).delay(delay)
-          .attr('y', yAxis.getPixelForValue(q3))
+          .attr('y', Math.min(yAxis.getPixelForValue(q1), yAxis.getPixelForValue(q3)))
           .attr('height', Math.abs(yAxis.getPixelForValue(q1) - yAxis.getPixelForValue(q3)));
 
         medianLine
@@ -154,7 +155,7 @@ export class BoxPlotChart extends BaseSeries {
           .attr('y1', yAxis.getPixelForValue(q3))
           .attr('y2', yAxis.getPixelForValue(high));
         box
-          .attr('y', yAxis.getPixelForValue(q3))
+          .attr('y', Math.min(yAxis.getPixelForValue(q1), yAxis.getPixelForValue(q3)))
           .attr('height', Math.abs(yAxis.getPixelForValue(q1) - yAxis.getPixelForValue(q3)));
         medianLine
           .attr('y1', yAxis.getPixelForValue(median))
@@ -170,14 +171,10 @@ export class BoxPlotChart extends BaseSeries {
       this.attachBoxPointEvents(g, d, i, cx, yAxis.getPixelForValue(median), boxStrokeWidth);
     }
 
-    this.renderDataLabels(
-      data,
-      (d, i) => xAxis.getPixelForValue(d.x ?? i) + boxOffset + boxWidth / 2,
-      (d) => yAxis.getPixelForValue((d as any).high ?? d.y ?? 0)
-    );
+    this.renderBoxLabels(data, boxWidth, boxOffset);
 
     if (animate) {
-      this.emitAfterAnimate(entryDur + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDur + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
@@ -237,7 +234,7 @@ export class BoxPlotChart extends BaseSeries {
           .transition().duration(duration)
           .attr('x', cx - boxWidth / 2)
           .attr('width', boxWidth)
-          .attr('y', yAxis.getPixelForValue(q3))
+          .attr('y', Math.min(yAxis.getPixelForValue(q1), yAxis.getPixelForValue(q3)))
           .attr('height', Math.abs(yAxis.getPixelForValue(q1) - yAxis.getPixelForValue(q3)));
       }
       if (lines[2]) {
@@ -269,16 +266,25 @@ export class BoxPlotChart extends BaseSeries {
     }
 
     this.group.selectAll('.katucharts-data-labels').remove();
-    this.renderDataLabels(
-      data,
-      (d, i) => xAxis.getPixelForValue(d.x ?? i) + boxOffset + boxWidth / 2,
-      (d) => yAxis.getPixelForValue((d as any).high ?? d.y ?? 0)
-    );
+    this.renderBoxLabels(data, boxWidth, boxOffset);
+  }
+
+  private renderBoxLabels(data: PointOptions[], boxWidth: number, boxOffset: number): void {
+    const { xAxis, yAxis, inverted } = this.context;
+    const center = (d: PointOptions, i: number): number => xAxis.getPixelForValue(d.x ?? i) + boxOffset + boxWidth / 2;
+    const top = (d: PointOptions): number => yAxis.getPixelForValue((d as any).high ?? d.y ?? 0);
+    if (inverted) {
+      this.renderDataLabels(data, top, center, (d) => ({ x: top(d) + 6, anchor: 'start' }), 0);
+    } else {
+      this.renderDataLabels(data, center, top);
+    }
+  }
+
+  getPointRange(): number | undefined {
+    return this.config.pointRange || closestPointRange(this.data);
   }
 
   private computeBoxGeometry() {
-    const { xAxis, plotArea } = this.context;
-    const data = this.data;
     const totalInGroup = (this.config.grouping !== false) ? (this.context.totalSeriesOfType || 1) : 1;
     const indexInGroup = (this.config.grouping !== false) ? (this.context.indexInType || 0) : 0;
     const groupPadding = this.config.groupPadding ?? 0.2;
@@ -288,7 +294,7 @@ export class BoxPlotChart extends BaseSeries {
     if (this.config.pointWidth !== undefined) {
       groupWidth = this.config.pointWidth * totalInGroup * 1.5;
     } else {
-      groupWidth = Math.min(200 * totalInGroup, (plotArea.width / Math.max(data.length, 1)));
+      groupWidth = Math.min(200 * totalInGroup, pointSlotWidth(this.context, this.data, this.config.pointRange));
     }
 
     let boxWidth: number;
@@ -344,10 +350,9 @@ export class BoxPlotChart extends BaseSeries {
         .style('opacity', 0.4);
       this.context.events.emit('point:mouseover', {
         point: d, index: i, series: this, event,
-        plotX: cx, plotY: medianPx,
+        plotX: this.context.inverted ? medianPx : cx,
+        plotY: this.context.inverted ? cx : medianPx,
       });
-      d.events?.mouseOver?.call(d, event);
-      this.config.point?.events?.mouseOver?.call(d, event);
     })
     .on('mouseout', (event: MouseEvent) => {
       g.style('filter', '');
@@ -358,8 +363,6 @@ export class BoxPlotChart extends BaseSeries {
         .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
         .style('opacity', null);
       this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-      d.events?.mouseOut?.call(d, event);
-      this.config.point?.events?.mouseOut?.call(d, event);
     })
     .on('click', (event: MouseEvent) => {
       this.firePointClick(d, i, event);

@@ -22,7 +22,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): Required<DataTab
   const target = opts.locale && opts.locale !== 'auto'
     ? opts.locale
     : detectBrowserLocale();
-  const pack = target ? getLocalePack(target) : undefined;
+  const pack = getLocalePack(target) ?? getLocalePack(target.split('-')[0]);
   return {
     ...enLocale,
     ...(pack ?? {}),

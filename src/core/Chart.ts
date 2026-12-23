@@ -3,15 +3,15 @@
  */
 
 import type {
-  KatuChartsOptions, InternalConfig, SeriesOptions, AxisOptions,
-  PlotArea, SeriesType,
+  KatuChartsOptions, InternalConfig, InternalSeriesConfig, SeriesOptions, AxisOptions,
+  PointOptions, ResponsiveRuleOptions,
 } from '../types/options';
 import { OptionsParser } from './OptionsParser';
 import { SVGRenderer } from './SVGRenderer';
 import { EventBus } from './EventBus';
 import { StateManager } from './StateManager';
 import { ChartRegistry } from './Registry';
-import { LayoutEngine, type LayoutResult } from '../layout/LayoutEngine';
+import { LayoutEngine, type LayoutResult, type SideSpace } from '../layout/LayoutEngine';
 import { createAxis, type AxisInstance } from '../axis/Axis';
 import { BaseSeries, type SeriesContext } from '../series/BaseSeries';
 import { DataLabels } from '../components/DataLabels';
@@ -26,15 +26,21 @@ import type { ExportingOptions } from '../types/options';
 import { resolveContainer, getElementDimensions } from '../utils/dom';
 import { setMeasureFontFamily } from '../utils/chartText';
 import { debounce } from '../utils/throttle';
-import { deepMerge, deepClone } from '../utils/deepMerge';
-import { templateFormat, stripHtmlTags, numberFormat, setUseUTC } from '../utils/format';
+import { setAttr } from '../utils/attrs';
+import { deepClone } from '../utils/deepMerge';
+import {
+  adoptUserOptions, adoptUserSeries, mergeUserOptions, mergeSeriesOptions, dataShapeOf, deepEqual,
+  type UserSeries, type RuntimeSeriesConfig,
+} from './userOptions';
+import { isIndicatorType } from '../indicators/expandIndicators';
+import { templateFormat, stripHtmlTags, numberFormat, getUseUTC, setUseUTC } from '../utils/format';
 import {
   NON_CARTESIAN_TYPES,
   SELF_RENDERED_DATALABEL_TYPES,
   NO_CLIP_TYPES,
   isNonCartesianChart,
 } from './chartTypes';
-import { stackKey, accumulateStackTotals, accumulateSignedStackTotals, absStackTotal } from './StackComputer';
+import { stackKey, groupSlots, type GroupSlot, accumulateStackTotals, accumulateSignedStackTotals, absStackTotal } from './StackComputer';
 import { renderTitles as renderChartTitles } from '../components/TitleRenderer';
 import { createFixedAxisOverlay as buildFixedAxisOverlay } from './ScrollablePlotOverlay';
 import { ChartExporter } from '../export/ChartExporter';
@@ -48,6 +54,54 @@ import { StockController } from '../stock/StockController';
  * by the plot edge.
  */
 const CLIP_MARGIN = 22;
+
+/** Series types whose row labels, tooltip defaults... are resolved from their points when options are parsed. */
+const PARSED_FROM_DATA_TYPES: ReadonlySet<string> = new Set(['forestplot', 'gantt', 'timeline']);
+
+/** Series options applied once, when the group is created. */
+const GROUP_OPTIONS = ['opacity', 'zIndex', 'className', 'shadow', 'clip'] as const;
+
+/** What a series draws from, besides its points. */
+interface DrawInputs {
+  config: InternalSeriesConfig;
+  points: PointOptions[];
+  version: number;
+  axes: unknown[];
+  /** Compared one by one: scales, plot size, place among the other series. */
+  values: unknown[];
+  stack: (Map<number | string, number> | undefined)[];
+}
+
+/** Series options that only hold the points, which are compared on their own. */
+const POINT_KEYS: ReadonlySet<string> = new Set(['data', '_processedData', '_dataSource', '_dataShape', '_dataChanged']);
+
+function sameOptions(a: InternalSeriesConfig, b: InternalSeriesConfig): boolean {
+  if (a === b) return true;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every(k => POINT_KEYS.has(k) || deepEqual((a as any)[k], (b as any)[k]));
+}
+
+function sameTotals(a?: Map<number | string, number>, b?: Map<number | string, number>): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [key, value] of a) if (b.get(key) !== value) return false;
+  return true;
+}
+
+function sameInputs(a: DrawInputs, b: DrawInputs): boolean {
+  return a.version === b.version && a.axes.every((axis, i) => axis === b.axes[i])
+    && a.values.length === b.values.length && a.values.every((v, i) => deepEqual(v, b.values[i]))
+    && a.stack.every((totals, i) => sameTotals(totals, b.stack[i]))
+    && (a.points === b.points || (a.points.length === b.points.length && a.points.every((p, i) => p === b.points[i])))
+    && sameOptions(a.config, b.config);
+}
+
+const requestFrame = (fn: () => void): number =>
+  typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : (setTimeout(fn, 16) as unknown as number);
+const cancelFrame = (id: number): void => {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+  else clearTimeout(id);
+};
 
 export class Chart {
   container: HTMLElement;
@@ -84,8 +138,33 @@ export class Chart {
   private resizeObserver: ResizeObserver | null = null;
   private titleGroup!: ReturnType<SVGRenderer['createGroup']>;
   private stackLabelsGroup!: ReturnType<SVGRenderer['createGroup']>;
+  /**
+   * Everything the user configured, at creation and since. The internal config
+   * (`options`) is always rebuilt from it, so it is the one place changes go.
+   */
   private originalUserOptions!: KatuChartsOptions;
-  private isResponsiveUpdate = false;
+  private parser = new OptionsParser();
+  /** Responsive rules matching the current size. */
+  private activeRules: ResponsiveRuleOptions[] = [];
+  /** Series lists left behind by drilling down, outermost first. */
+  private drillLevels: { series: UserSeries[]; instances: BaseSeries[] }[] = [];
+  /** Series or axes were added, removed or replaced since the last full redraw. */
+  private structureChanged = false;
+  /** Data changes waiting to be drawn, with the series allowed to replay their entry. */
+  private pendingData: { duration: number; replay: Set<BaseSeries> } | null = null;
+  /** Set until the next frame after a data redraw; further data changes wait for it. */
+  private dataFrame: number | null = null;
+  private firingDrawEvents = false;
+  /** What each series was last drawn from. */
+  private drawn = new WeakMap<BaseSeries, DrawInputs>();
+  /** When data was last drawn, and how many times in a row that was too soon for the previous move to show. */
+  private stream = { last: 0, rapid: 0 };
+  private clipDisabled = false;
+  private destroyed = false;
+  private tooltipEvents: EventBus | null = null;
+  private crosshairEvents: EventBus | null = null;
+  private stockEvents: EventBus | null = null;
+  private seriesEvents!: EventBus;
   /** Zoom/pan/setExtremes ranges by axis index, kept across axis rebuilds. */
   private userExtremes: { x: ([number | null, number | null] | undefined)[]; y: ([number | null, number | null] | undefined)[] } = { x: [], y: [] };
   /** Set while redrawing for an extremes change, so series skip their entry animation. */
@@ -104,13 +183,13 @@ export class Chart {
       setMeasureFontFamily(getComputedStyle(this.container).fontFamily);
     }
 
-    const parser = new OptionsParser();
-    this.options = parser.parse(options);
-    this.originalUserOptions = Chart.withNormalizedSeries(deepClone(options || {} as KatuChartsOptions));
+    this.originalUserOptions = adoptUserOptions(options);
+    this.options = this.buildConfig();
 
-    setUseUTC((this.options as any).time?.useUTC !== false);
+    setUseUTC(this.options.time?.useUTC !== false);
 
     this.events = new EventBus();
+    this.seriesEvents = this.events.scope();
     this.state = new StateManager(this.options, this.events);
     this.layoutEngine = new LayoutEngine();
 
@@ -118,7 +197,7 @@ export class Chart {
     const outerWidth = (this.options.chart.width as number) || dims.width || 600;
     let outerHeight = this.resolveHeight(this.options.chart.height, dims.height);
 
-    const scrollable = (this.options.chart as any).scrollablePlotArea as { minWidth?: number; minHeight?: number; scrollPositionX?: number; scrollPositionY?: number } | undefined;
+    const scrollable = this.options.chart.scrollablePlotArea;
     const useHorizontalScroll = scrollable?.minWidth && scrollable.minWidth > outerWidth;
 
     this.autoHeight = this.options.chart.height == null && !dims.heightMeasured;
@@ -162,7 +241,10 @@ export class Chart {
     }
 
     this.setupResponsive();
-    this.applyInitialResponsiveRules();
+    if (this.updateActiveRules(this.chartWidth, this.chartHeight)) {
+      this.options = this.buildConfig();
+      this.state.setConfig(this.options);
+    }
 
     if (this.autoHeight && !this.useVerticalScroll) {
       this.chartHeight = this.fitHeightToContent(this.chartHeight);
@@ -195,6 +277,7 @@ export class Chart {
       getAxisGroup: () => this.axisGroup,
       getEvents: () => this.events,
       getTooltip: () => this.tooltip,
+      fitAxisSpace: space => this.fitAxisSpace(space),
     });
     this.interactions = new InteractionController({
       getOptions: () => this.options,
@@ -207,15 +290,8 @@ export class Chart {
       getXAxes: () => this.xAxes,
       getYAxes: () => this.yAxes,
       getSeriesInstances: () => this.seriesInstances,
-      setSeries: (series) => { this.options.series = series; },
-      rebuild: () => {
-        this.seriesInstances.forEach(s => s.destroy());
-        this.seriesInstances = [];
-        this.buildAxes();
-        this.buildSeries();
-        this.renderAll();
-        this.credits?.refresh();
-      },
+      drillTo: (series) => this.drillTo(series),
+      drillBackTo: (level) => this.drillBackTo(level),
       redrawExtremes: () => this.redrawExtremes(),
       fireEvent: (name, ...args) => this.fireEvent(name, ...args),
       getChart: () => this,
@@ -226,7 +302,7 @@ export class Chart {
     this.computeLayout();
     this.createStructuralGroups();
     this.buildAxes();
-    this.buildSeries();
+    this.seriesInstances = this.options.series.map(cfg => this.createSeries(cfg));
     this.renderAll();
     this.credits?.refresh();
 
@@ -240,24 +316,28 @@ export class Chart {
 
     this.interactions.setup();
 
+    this.setupStock(true);
+
+    this.fireEvent('load');
+  }
+
+  private setupStock(isLoading = false): void {
+    this.stock?.destroy();
+    this.stockEvents?.removeAllListeners();
+    const events = this.stockEvents = this.events.scope();
     this.stock = new StockController({
       getOptions: () => this.options,
       getContainer: () => this.container,
-      getEvents: () => this.events,
+      getEvents: () => events,
       getSvg: () => this.renderer.svg,
       getLayout: () => this.layout,
       getChartHeight: () => this.chartHeight,
       getXAxes: () => this.xAxes,
       getSeriesInstances: () => this.seriesInstances,
-      rerender: () => {
-        this.renderAxes();
-        this.renderSeriesInstances();
-        this.renderLegend();
-      },
+      rerender: () => this.redrawExtremes(isLoading),
     });
     this.stock.setup();
-
-    this.fireEvent('load');
+    isLoading = false;
   }
 
   private scrollableInner: HTMLDivElement | null = null;
@@ -407,10 +487,16 @@ export class Chart {
     return containerHeight || 400;
   }
 
+  /** Draws the background and border under everything else; called again when they change. */
   private applyChartStyles(): void {
+    const root = this.renderer.svg;
+    root.selectChildren('.katucharts-background, .katucharts-border').remove();
+    const above = (this.renderer.defs.node() as Element).nextSibling;
+    const insertRect = () => root.insert('rect', () => above as any);
+
     const bg = this.options.chart.backgroundColor;
     if (bg) {
-      this.renderer.svg.append('rect')
+      insertRect()
         .attr('class', 'katucharts-background')
         .attr('width', this.chartWidth)
         .attr('height', this.chartHeight)
@@ -419,7 +505,7 @@ export class Chart {
     }
 
     if (this.options.chart.borderWidth) {
-      this.renderer.svg.append('rect')
+      insertRect()
         .attr('class', 'katucharts-border')
         .attr('width', this.chartWidth)
         .attr('height', this.chartHeight)
@@ -430,8 +516,65 @@ export class Chart {
     }
   }
 
+  /** The plot area object is updated in place: axes, series, tooltip and crosshair hold on to it. */
   private computeLayout(): void {
-    this.layout = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight);
+    const next = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight);
+    if (this.layout) next.plotArea = Object.assign(this.layout.plotArea, next.plotArea);
+    this.layout = next;
+  }
+
+  private refreshLayout(): void {
+    this.computeLayout();
+    this.placePlotFrame();
+  }
+
+  /** Moves what is drawn once and kept to the current plot area: the plot frame, its clip and the crosshair. */
+  private placePlotFrame(): void {
+    const { x, y, width, height } = this.layout.plotArea;
+    /** Written only when it changes, as that makes the browser lay out the whole plot again. */
+    setAttr(this.plotGroup.node()!, 'transform', `translate(${x},${y})`);
+    this.plotGroup.selectChildren('.katucharts-plot-background, .katucharts-plot-border')
+      .attr('width', width).attr('height', height);
+    this.plotGroup.selectChildren('.katucharts-crosshair-x').attr('y2', height);
+    this.plotGroup.selectChildren('.katucharts-crosshair-y').attr('x2', width);
+    this.applyClip();
+    this.tooltip?.updatePlotArea(this.layout.plotArea);
+  }
+
+  private applyPlotStyles(): void {
+    this.plotGroup.selectChildren('.katucharts-plot-background, .katucharts-plot-border').remove();
+
+    const plotBg = this.options.chart.plotBackgroundColor;
+    if (plotBg) {
+      this.plotGroup.insert('rect', '.katucharts-axis-group')
+        .attr('class', 'katucharts-plot-background')
+        .attr('width', this.layout.plotArea.width)
+        .attr('height', this.layout.plotArea.height)
+        .attr('fill', plotBg);
+    }
+
+    const plotBorderWidth = this.options.chart.plotBorderWidth;
+    if (plotBorderWidth) {
+      this.plotGroup.insert('rect', '.katucharts-axis-group')
+        .attr('class', 'katucharts-plot-border')
+        .attr('width', this.layout.plotArea.width)
+        .attr('height', this.layout.plotArea.height)
+        .attr('fill', 'none')
+        .attr('stroke', this.options.chart.plotBorderColor || '#cccccc')
+        .attr('stroke-width', plotBorderWidth);
+    }
+
+    this.plotGroup.attr('filter', this.options.chart.plotShadow ? 'drop-shadow(3px 3px 6px rgba(0,0,0,0.15))' : null);
+  }
+
+  /**
+   * Recomputes the layout with the room the drawn axes need. The plot area object
+   * is updated in place because the tooltip, crosshair, axes and series hold it.
+   */
+  private fitAxisSpace(space: SideSpace): void {
+    const next = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight, space);
+    Object.assign(this.layout, next, { plotArea: Object.assign(this.layout.plotArea, next.plotArea) });
+    this.placePlotFrame();
   }
 
   private createStructuralGroups(): void {
@@ -441,67 +584,68 @@ export class Chart {
     this.plotGroup = this.renderer.createGroup('katucharts-plot-group');
     this.plotGroup.attr('transform', `translate(${this.layout.plotArea.x},${this.layout.plotArea.y})`);
 
-    const plotBg = this.options.chart.plotBackgroundColor;
-    if (plotBg) {
-      this.plotGroup.append('rect')
-        .attr('class', 'katucharts-plot-background')
-        .attr('width', this.layout.plotArea.width)
-        .attr('height', this.layout.plotArea.height)
-        .attr('fill', plotBg);
-    }
-
-    const plotBorderWidth = this.options.chart.plotBorderWidth;
-    if (plotBorderWidth) {
-      this.plotGroup.append('rect')
-        .attr('class', 'katucharts-plot-border')
-        .attr('width', this.layout.plotArea.width)
-        .attr('height', this.layout.plotArea.height)
-        .attr('fill', 'none')
-        .attr('stroke', this.options.chart.plotBorderColor || '#cccccc')
-        .attr('stroke-width', plotBorderWidth);
-    }
-
-    if (this.options.chart.plotShadow) {
-      (this.plotGroup.node() as SVGGElement)?.setAttribute(
-        'filter', 'drop-shadow(3px 3px 6px rgba(0,0,0,0.15))'
-      );
-    }
-
     this.axisGroup = this.renderer.createGroup('katucharts-axis-group', this.plotGroup as any);
     this.seriesGroup = this.renderer.createGroup('katucharts-series-group', this.plotGroup as any);
     this.stackLabelsGroup = this.renderer.createGroup('katucharts-stack-labels-group', this.plotGroup as any);
+    this.applyPlotStyles();
+    this.applyClip();
 
-    const clipDisabled = this.options.series.some(s => s.clip === false || NO_CLIP_TYPES.has(s._internalType));
+    this.createTooltip();
+    this.createLegend();
+    this.createCredits();
+    this.createExportButton();
+    this.createCrosshair();
+  }
 
+  private applyClip(): void {
     /**
      * The plot-area clip is expanded by a small margin so that content sitting
      * just outside the bars/points — a value label above the tallest column, an
      * edge marker — is not sliced by the plot-area edge, while still clipping
      * panned/zoomed series content.
      */
-    this.clipMargin = (!isNonCartesianChart(this.options.series) && !clipDisabled) ? CLIP_MARGIN : 0;
-    this.clipPathId = this.renderer.createClipPath(
+    this.clipMargin = (!isNonCartesianChart(this.options.series) && !this.clipDisabled) ? CLIP_MARGIN : 0;
+    const clip = [
       -this.clipMargin, -this.clipMargin,
       this.layout.plotArea.width + 2 * this.clipMargin,
-      this.layout.plotArea.height + 2 * this.clipMargin
-    );
+      this.layout.plotArea.height + 2 * this.clipMargin,
+    ] as const;
+    if (this.clipPathId) this.renderer.updateClipPath(this.clipPathId, ...clip);
+    else this.clipPathId = this.renderer.createClipPath(...clip);
 
-    this.baseClipApplied = !isNonCartesianChart(this.options.series) && !clipDisabled;
+    this.baseClipApplied = !isNonCartesianChart(this.options.series) && !this.clipDisabled;
     if (this.baseClipApplied) {
-      this.seriesGroup.attr('clip-path', `url(#${this.clipPathId})`);
+      setAttr(this.seriesGroup.node()!, 'clip-path', `url(#${this.clipPathId})`);
     }
+  }
 
-    this.tooltip = new Tooltip(this.options.tooltip, this.container, this.layout.plotArea, this.events);
+  private createTooltip(): void {
+    this.tooltip?.destroy();
+    this.tooltipEvents?.removeAllListeners();
+    this.tooltipEvents = this.events.scope(show => this.withTime(show));
+    this.tooltip = new Tooltip(this.options.tooltip, this.container, this.layout.plotArea, this.tooltipEvents);
     if (this.options.tooltip?.shared) {
       this.tooltip.setSharedPointsProvider((x) => this.collectSharedPointsAt(x));
     }
+  }
+
+  private createLegend(): void {
+    this.legend?.destroy();
     this.legend = new Legend(
       { ...this.options.legend, _backgroundColor: this.options.chart.backgroundColor } as any,
       this.renderer.svg,
       this.events
     );
-    this.credits = new Credits(this.options.credits, this.renderer.svg, this.chartWidth, this.chartHeight);
+  }
 
+  private createCredits(): void {
+    this.credits?.destroy();
+    this.credits = new Credits(this.options.credits, this.renderer.svg, this.chartWidth, this.chartHeight);
+  }
+
+  private createExportButton(): void {
+    this.exportButton?.destroy();
+    this.exportButton = null;
     if (this.options.exporting.enabled !== false) {
       this.exportButton = new ExportButton(
         this.options.exporting,
@@ -512,31 +656,52 @@ export class Chart {
         (type) => this.handleExportAction(type),
       );
     }
+  }
 
-    let xCrosshair = this.options.xAxis[0]?.crosshair;
-    let yCrosshair = this.options.yAxis[0]?.crosshair;
+  private crosshairOptions(options: InternalConfig): [xCrosshair: any, yCrosshair: any, hideDelay: number] {
+    let xCrosshair = options.xAxis[0]?.crosshair;
+    let yCrosshair = options.yAxis[0]?.crosshair;
     /**
      * `tooltip.crosshairs` (true or [x, y]) is the conventional shorthand for
      * enabling axis crosshairs alongside a shared tooltip; honor it when the
      * axes themselves don't already opt in.
      */
-    const ttCrosshairs = (this.options.tooltip as any)?.crosshairs;
+    const ttCrosshairs = (options.tooltip as any)?.crosshairs;
     if (ttCrosshairs) {
       const cx = Array.isArray(ttCrosshairs) ? ttCrosshairs[0] : ttCrosshairs;
       const cy = Array.isArray(ttCrosshairs) ? ttCrosshairs[1] : false;
       if (cx && !xCrosshair) xCrosshair = (typeof cx === 'object' ? cx : true) as any;
       if (cy && !yCrosshair) yCrosshair = (typeof cy === 'object' ? cy : true) as any;
     }
-    if (xCrosshair || yCrosshair) {
-      /**
-       * Match the crosshair's hide grace to the tooltip's so they appear and
-       * vanish together — without it the crosshair flickers off in the gap
-       * between point markers while the (delayed) tooltip stays visible.
-       */
-      const crosshairHideDelay = this.options.tooltip?.enabled === false
-        ? 0
-        : ((this.options.tooltip as any)?.hideDelay ?? 500);
-      this.crosshair = new Crosshair(xCrosshair, yCrosshair, this.plotGroup as any, this.layout.plotArea, this.events, crosshairHideDelay);
+    /**
+     * Match the crosshair's hide grace to the tooltip's so they appear and
+     * vanish together — without it the crosshair flickers off in the gap
+     * between point markers while the (delayed) tooltip stays visible.
+     */
+    const crosshairHideDelay = options.tooltip?.enabled === false
+      ? 0
+      : ((options.tooltip as any)?.hideDelay ?? 500);
+    return [xCrosshair, yCrosshair, crosshairHideDelay];
+  }
+
+  private createCrosshair(): void {
+    this.crosshair?.destroy();
+    this.crosshairEvents?.removeAllListeners();
+    this.crosshair = null;
+    const [x, y, hideDelay] = this.crosshairOptions(this.options);
+    if (!x && !y) return;
+    this.crosshairEvents = this.events.scope(show => this.withTime(show));
+    this.crosshair = new Crosshair(x, y, this.plotGroup as any, this.layout.plotArea, this.crosshairEvents, hideDelay);
+  }
+
+  /** Runs `draw` with this chart's `time.useUTC`, which the date helpers read from a module-wide setting. */
+  private withTime(draw: () => void): void {
+    const previous = getUseUTC();
+    setUseUTC(this.options.time?.useUTC !== false);
+    try {
+      draw();
+    } finally {
+      setUseUTC(previous);
     }
   }
 
@@ -551,17 +716,37 @@ export class Chart {
   }
 
   private buildAxes(): void {
+    this.withTime(() => this.syncAxes());
+  }
+
+  /** Brings the axes in line with the config. An axis whose kind is unchanged stays the same object. */
+  private syncAxes(): void {
+    const timeZone = `${getUseUTC()}`;
+    const sync = (current: AxisInstance | undefined, config: AxisInstance['config']): AxisInstance => {
+      const axis: any = current;
+      if (!axis || axis.config.type !== config.type || axis._timeZone !== timeZone) {
+        return Object.assign(createAxis(config, this.layout.plotArea), { _timeZone: timeZone });
+      }
+      axis.config = config;
+      axis.scale?.range?.(axis.getRange());
+      return axis;
+    };
+
     /**
      * Heatmaps center their color legend on the whole chart width, so the x-axis
      * title is asked to center the same way (instead of on the plot) to stay
      * aligned with that legend.
      */
     const centerXTitleOnChart = this.options.series.some(s => s._internalType === 'heatmap');
-    this.xAxes = this.options.xAxis.map(cfg => createAxis(
-      centerXTitleOnChart ? { ...cfg, _centerTitleOnChart: true, _chartWidth: this.chartWidth } as any : cfg,
-      this.layout.plotArea
+    this.xAxes = this.options.xAxis.map((cfg, i) => sync(
+      this.xAxes[i],
+      centerXTitleOnChart ? { ...cfg, _centerTitleOnChart: true, _chartWidth: this.chartWidth } as any : cfg
     ));
-    this.yAxes = this.options.yAxis.map(cfg => createAxis(cfg, this.layout.plotArea));
+    const { sideLabelWidth } = this.layout;
+    this.yAxes = this.options.yAxis.map((cfg, i) => sync(
+      this.yAxes[i],
+      sideLabelWidth > 0 ? { ...cfg, _sideLabelWidth: sideLabelWidth } as any : cfg
+    ));
     this.xAxes.forEach((axis, i) => this.restoreUserExtremes(axis, this.userExtremes.x[i]));
     this.yAxes.forEach((axis, i) => this.restoreUserExtremes(axis, this.userExtremes.y[i]));
   }
@@ -587,13 +772,17 @@ export class Chart {
    * Re-renders axes and series for new extremes without recomputing the layout
    * or replaying entry animations, then fires `afterSetExtremes`.
    */
-  redrawExtremes(): void {
-    this.suppressSeriesAnimation = true;
+  redrawExtremes(animate = false): void {
+    if (this.destroyed) return;
+    this.pendingData = null;
+    if (this.syncConfigToData()) this.buildAxes();
+    this.suppressSeriesAnimation = !animate;
     try {
       this.renderAll();
     } finally {
       this.suppressSeriesAnimation = false;
     }
+    this.refreshFixedOverlay();
     this.interactions.syncResetButton();
     for (const axis of [...this.xAxes, ...this.yAxes]) axis.flushAfterSetExtremes();
     this.events.emit('chart:afterZoom');
@@ -609,32 +798,31 @@ export class Chart {
     this.interactions.showResetZoom();
   }
 
-  private buildSeries(): void {
-    const config = this.options;
+  private createSeries(config: InternalSeriesConfig): BaseSeries {
+    const type = config._internalType;
+    let Ctor = ChartRegistry.getType(type);
+    if (!Ctor) {
+      console.warn(`KatuCharts: unknown series type "${type}", falling back to line`);
+      Ctor = ChartRegistry.getType('line');
+      if (!Ctor) throw new Error('KatuCharts: line series type not registered');
+    }
 
-    this.seriesInstances = config.series.map((seriesCfg, i) => {
-      const type = seriesCfg._internalType;
-      const Ctor = ChartRegistry.getType(type);
-
-      if (!Ctor) {
-        console.warn(`KatuCharts: unknown series type "${type}", falling back to line`);
-        const FallbackCtor = ChartRegistry.getType('line');
-        if (!FallbackCtor) throw new Error('KatuCharts: line series type not registered');
-        return new FallbackCtor(seriesCfg);
-      }
-
-      return new Ctor(seriesCfg) as BaseSeries;
+    const series = new Ctor(config) as BaseSeries;
+    series.setHost({
+      dataChanged: (s, duration, replay) => this.onDataChanged(s, duration, replay),
+      optionsChanged: (s, options, redraw) => this.updateSeriesOptions(s, options, redraw),
     });
+    return series;
   }
 
   /**
-   * For a shared tooltip: returns the nearest point in every tracked, visible
-   * series at the given x, so a single hover renders the whole column. Series
-   * with mouse tracking disabled (e.g. indicator band fills) are excluded.
+   * For a shared tooltip: returns the point of every tracked, visible series at
+   * the given x, so a single hover renders the whole column. A series without a
+   * point there is left out, as are series with mouse tracking disabled (e.g. indicator band fills).
    */
   private collectSharedPointsAt(x: number | string): TooltipPointData[] {
     const result: TooltipPointData[] = [];
-    const xNum = typeof x === 'number' ? x : NaN;
+    const xNum = Number(x);
 
     for (let i = 0; i < this.seriesInstances.length; i++) {
       const s = this.seriesInstances[i];
@@ -644,13 +832,7 @@ export class Chart {
       const data = s.data;
       if (!data || data.length === 0) continue;
 
-      let best: any = null;
-      let bestDist = Infinity;
-      for (const p of data) {
-        if (p.x === undefined || p.x === null) continue;
-        const dist = Math.abs((p.x as number) - xNum);
-        if (dist < bestDist) { bestDist = dist; best = p; }
-      }
+      const best: any = data.find(p => p.x !== undefined && p.x !== null && Number(p.x) === xNum);
       if (!best) continue;
 
       const yVal = best.close ?? best.y ?? best.high;
@@ -675,6 +857,11 @@ export class Chart {
   }
 
   private renderAll(): void {
+    this.withTime(() => this.drawAll());
+    this.fireDrawEvents('render');
+  }
+
+  private drawAll(): void {
     this.updateAxesDomains();
     this.updateTooltipCategories();
     this.renderAxes();
@@ -683,7 +870,20 @@ export class Chart {
     this.renderStackLabels();
     this.raiseplotLineLabels();
     this.renderLegend();
-    this.fireEvent('render');
+  }
+
+  /**
+   * Fires `render`/`redraw`. A handler may change the chart again: what that
+   * draws fires nothing, or the handler would run forever.
+   */
+  private fireDrawEvents(...names: ('render' | 'redraw')[]): void {
+    if (this.firingDrawEvents) return;
+    this.firingDrawEvents = true;
+    try {
+      names.forEach(name => this.fireEvent(name));
+    } finally {
+      this.firingDrawEvents = false;
+    }
   }
 
   /**
@@ -781,12 +981,14 @@ export class Chart {
           .attr('class', 'katucharts-stack-labels-stack')
           .attr('data-stack-key', stackKey);
 
+        const slotOffset = (stack.series[0] as { getBarCenterOffset?: () => number }).getBarCenterOffset?.() ?? 0;
+
         for (const [xKey, total] of stack.totals.entries()) {
           if (!isFinite(total) || total === 0) continue;
           const text = this.formatStackLabel(total, stackCfg);
-          const isHorizontal = stack.type === 'bar';
+          const isHorizontal = stack.type === 'bar' || !!this.options.chart.inverted;
           const isNegative = total < 0;
-          const categoryCenter = stack.xAxis.getPixelForValue(xKey);
+          const categoryCenter = stack.xAxis.getPixelForValue(xKey) + slotOffset;
           const totalPixel = stack.yAxis.getPixelForValue(total);
           const defaultAlign = isHorizontal ? (isNegative ? 'end' : 'start') : 'middle';
           const defaultBaseline = isHorizontal ? 'central' : (isNegative ? 'hanging' : 'auto');
@@ -865,16 +1067,23 @@ export class Chart {
     this.axes.renderAxes();
   }
 
+  /** Side-by-side slot of every series among the visible ones of its type. */
+  private computeGroupSlots(): GroupSlot[] {
+    return groupSlots(
+      this.options.series,
+      this.seriesInstances.map(s => s.visible),
+      this.options.series.map(cfg => {
+        const axis = this.options.yAxis[cfg._yAxisIndex];
+        return `${axis?.top ?? ''}/${axis?.height ?? ''}`;
+      })
+    );
+  }
+
   private renderSeriesInstances(): void {
     this.seriesGroup.selectAll('*').remove();
+    this.seriesEvents.removeAllListeners();
 
-    const typeCount = new Map<string, number>();
-    const typeIndex = new Map<string, number>();
-    for (const cfg of this.options.series) {
-      const t = cfg._internalType;
-      typeCount.set(t, (typeCount.get(t) || 0) + 1);
-      typeIndex.set(t, 0);
-    }
+    const slots = this.computeGroupSlots();
 
     const chartAnimate = this.options.chart.animation !== false;
 
@@ -926,10 +1135,6 @@ export class Chart {
       const xAxis = this.xAxes[cfg._xAxisIndex] || this.xAxes[0];
       const yAxis = this.yAxes[cfg._yAxisIndex] || this.yAxes[0];
 
-      const t = cfg._internalType;
-      const idxInType = typeIndex.get(t) || 0;
-      typeIndex.set(t, idxInType + 1);
-
       let stackOffsetsPos: Map<number | string, number> | undefined;
       let stackOffsetsNeg: Map<number | string, number> | undefined;
       if (cfg.stacking) {
@@ -944,11 +1149,13 @@ export class Chart {
         yAxis,
         colorIndex: i,
         colors: this.options.colors,
-        events: this.events,
+        events: this.seriesEvents,
         chartGroup: this.seriesGroup as any,
         plotGroup: this.plotGroup as any,
-        totalSeriesOfType: cfg.stacking ? (stackSeriesCount.get(buildStackKey(cfg)) || 1) : (typeCount.get(t) || 1),
-        indexInType: cfg.stacking ? (stackSeriesIndex.get(buildStackKey(cfg)) || 0) : idxInType,
+        totalSeriesOfType: cfg.stacking ? (stackSeriesCount.get(buildStackKey(cfg)) || 1) : slots[i].count,
+        indexInType: cfg.stacking ? (stackSeriesIndex.get(buildStackKey(cfg)) || 0) : slots[i].index,
+        stackGroupCount: slots[i].count,
+        stackGroupIndex: slots[i].index,
         animate: chartAnimate && !this.suppressSeriesAnimation && cfg.animation !== false,
         stackOffsets: stackOffsetsPos,
         stackOffsetsPos,
@@ -957,7 +1164,8 @@ export class Chart {
         allSeries: this.seriesInstances,
         inverted: !!this.options.chart.inverted,
         legendConfig: this.options.legend,
-        pane: (this.options as any).pane,
+        colorAxisOffset: this.layout.colorAxisOffset,
+        pane: this.options.pane,
         backgroundColor: this.options.chart.backgroundColor,
         chart: this,
       };
@@ -966,27 +1174,58 @@ export class Chart {
       series.init(context);
       series.render();
 
-      if (cfg.stacking) {
+      if (cfg.stacking && series.visible) {
         const stackKey = buildStackKey(cfg);
         stackSeriesIndex.set(stackKey, (stackSeriesIndex.get(stackKey) || 0) + 1);
       }
       series.setOnVisibilityChange((dur) => this.animatedRedraw(dur));
+      this.drawn.set(series, this.drawInputs(series, context));
 
-      if (cfg.dataLabels?.enabled
-          && !NON_CARTESIAN_TYPES.has(cfg._internalType)
-          && !SELF_RENDERED_DATALABEL_TYPES.has(cfg._internalType)) {
-        DataLabels.render(
-          series['group'],
-          series.data,
-          cfg.dataLabels,
-          xAxis, yAxis,
-          cfg.name || ''
-        );
-      }
+      this.renderSharedDataLabels(series, cfg, xAxis, yAxis);
     }
 
     this.declutterColumnDataLabels();
     this.reorderSeriesByZIndex();
+  }
+
+  private drawInputs(series: BaseSeries, context: Partial<SeriesContext>): DrawInputs {
+    const { width, height } = this.layout.plotArea;
+    const scaleOf = (axis?: AxisInstance): unknown[] => {
+      const scale: any = axis?.scale;
+      const domain: any[] = scale?.domain?.() ?? [];
+      /** The domain of a category axis counts from 0 to its length. */
+      const ends = axis?.config.type === 'category' ? [domain.length] : domain.map(Number);
+      return [...ends, ...(scale?.range?.() ?? []), axis?.pointRange];
+    };
+    return {
+      config: series.config,
+      points: series.config._processedData,
+      version: series.dataVersion,
+      axes: [context.xAxis, context.yAxis],
+      values: [
+        width, height, scaleOf(context.xAxis), scaleOf(context.yAxis), context.inverted,
+        context.totalSeriesOfType, context.indexInType, context.stackGroupCount, context.stackGroupIndex,
+        context.colorIndex, context.colors, context.backgroundColor,
+        /** Markers without a symbol take one by their place among the series of their type. */
+        this.options.series.map(s => s._internalType).join(),
+      ],
+      stack: [context.stackOffsetsPos, context.stackOffsetsNeg, context.stackTotals],
+    };
+  }
+
+  /** Value labels of the cartesian types that don't draw their own. */
+  private renderSharedDataLabels(series: BaseSeries, cfg: InternalSeriesConfig, xAxis: AxisInstance, yAxis: AxisInstance): void {
+    if (!cfg.dataLabels?.enabled
+        || NON_CARTESIAN_TYPES.has(cfg._internalType)
+        || SELF_RENDERED_DATALABEL_TYPES.has(cfg._internalType)) return;
+    series['group'].selectChildren('[class="katucharts-data-labels"]').remove();
+    DataLabels.render(
+      series['group'],
+      series.data,
+      cfg.dataLabels,
+      xAxis, yAxis,
+      cfg.name || ''
+    );
   }
 
   /**
@@ -1074,7 +1313,11 @@ export class Chart {
       g, i, z: zByIndex.get(Number(g.getAttribute('data-series-index'))) ?? 0,
     }));
     decorated.sort((a, b) => (a.z - b.z) || (a.i - b.i));
-    for (const d of decorated) parent.appendChild(d.g);
+    /** Anything drawn after the series, such as the tick labels of a polar chart, stays above them. */
+    const above = groups[groups.length - 1].nextSibling;
+    /** Moving a group makes the browser lay out all of it again. */
+    if (decorated.every((d, i) => d.g === groups[i])) return;
+    for (const d of decorated) parent.insertBefore(d.g, above);
   }
 
   private renderLegend(): void {
@@ -1149,72 +1392,288 @@ export class Chart {
   }
 
   private setupResponsive(): void {
-    if (!this.options.responsive?.rules?.length) return;
-    this.responsiveEngine = new ResponsiveEngine(this.options.responsive);
+    this.responsiveEngine = this.options.responsive?.rules?.length ? new ResponsiveEngine(this.options.responsive) : null;
   }
 
-  private applyInitialResponsiveRules(): void {
-    if (!this.responsiveEngine) return;
-    const result = this.responsiveEngine.evaluate(this.chartWidth, this.chartHeight);
-    if (result.changed && result.matchingIndices.length > 0) {
-      const rules = this.responsiveEngine.getRules();
-      let effective = deepClone(this.originalUserOptions) as any;
-      for (const idx of result.matchingIndices) {
-        effective = this.mergeResponsiveChartOptions(effective, rules[idx].chartOptions as any);
-      }
-      const parser = new OptionsParser();
-      this.options = parser.parse(effective);
-      this.state.updateConfig(this.options);
-    }
+  /** Re-evaluates the responsive rules for a size; true when the ones that apply changed. */
+  private updateActiveRules(width: number, height: number): boolean {
+    const before = this.activeRules;
+    const matching = this.responsiveEngine?.evaluate(width, height).matchingIndices ?? [];
+    this.activeRules = matching.map(i => this.responsiveEngine!.getRules()[i]);
+    return before.length !== this.activeRules.length || before.some((rule, i) => rule !== this.activeRules[i]);
   }
 
   /**
-   * Applies a responsive rule's chartOptions over the current options. Plain `deepMerge`
-   * replaces arrays wholesale, so a rule that tweaks one entry of `series`/`xAxis`/`yAxis`
-   * (e.g. a mobile `size`) would drop the rest of that entry — including a series' `data`,
-   * blanking the chart. Re-merge those config arrays by index so partial overrides layer
-   * onto the base entry, matching the conventional responsive-rule semantics.
+   * The internal config for the user options with the active responsive rules on
+   * top. A plain axis object in a rule means the first axis, as in Highcharts,
+   * except in the built-in rule, whose small-screen fonts suit every axis.
    */
-  private mergeResponsiveChartOptions(base: any, rule: any): any {
-    const merged = deepMerge(base, rule);
-    for (const key of ['series', 'xAxis', 'yAxis', 'colorAxis']) {
-      const baseArr = base?.[key];
-      const ruleArr = rule?.[key];
-      if (Array.isArray(baseArr) && Array.isArray(ruleArr)) {
-        merged[key] = baseArr.map((entry: any, i: number) =>
-          ruleArr[i] != null ? deepMerge(entry, ruleArr[i]) : entry
-        );
-        for (let i = baseArr.length; i < ruleArr.length; i++) merged[key].push(ruleArr[i]);
-      }
+  private buildConfig(): InternalConfig {
+    this.syncUserOptions();
+    const allAxes = this.parser.usesBuiltInRules(this.originalUserOptions);
+    let options = this.originalUserOptions;
+    for (const rule of this.activeRules) {
+      options = mergeUserOptions(options, rule.chartOptions, { oneToOne: false, allAxes });
     }
-    return merged;
+
+    if (this.drillLevels.length > 0) options = this.withDrilledCategories(options);
+
+    /** Points already read are passed on as they are, so they stay the same objects. */
+    const series = options.series as UserSeries[];
+    const current = new Map(this.seriesInstances.map(s => [this.runtimeConfig(s)._uid, this.runtimeConfig(s)]));
+    const livePoints = new Map<number, PointOptions[]>();
+    series.forEach((s, i) => {
+      const live = current.get(s._uid);
+      if (live && !isIndicatorType(s.type) && live._dataSource === s.data && live._dataShape === dataShapeOf(s, options.chart?.type)) {
+        livePoints.set(i, live._processedData);
+      }
+    });
+
+    const config = this.parser.parse(
+      { ...options, series: series.map((s, i) => (livePoints.has(i) ? { ...s, data: undefined } : s)) },
+      livePoints
+    );
+    const byUid = new Map(series.map(s => [s._uid, s]));
+    for (const cfg of config.series as RuntimeSeriesConfig[]) {
+      const source = byUid.get(cfg._uid)!;
+      cfg._dataSource = source.data;
+      cfg._dataShape = dataShapeOf(source, options.chart?.type);
+    }
+    /** Read before the series are built: several types set `clip: false` on their own config. */
+    this.clipDisabled = config.series.some(s => s.clip === false || NO_CLIP_TYPES.has(s._internalType));
+    return config;
   }
 
-  addSeries(options: SeriesOptions, redraw = true): BaseSeries {
-    if (!this.originalUserOptions.series) this.originalUserOptions.series = [];
-    this.originalUserOptions.series.push(options);
-
-    const parser = new OptionsParser();
-    const parsed = parser.parse({ series: [options] });
-    const seriesCfg = {
-      ...parsed.series[0],
-      index: this.options.series.length,
+  /**
+   * The categories of an axis name the points of the top level. A drilldown
+   * series whose points bring their own names is labelled with those instead;
+   * the user options keep the categories for the way back.
+   */
+  private withDrilledCategories(options: KatuChartsOptions): KatuChartsOptions {
+    if (!options.xAxis) return options;
+    const isNamed = (p: any): boolean => (Array.isArray(p) ? typeof p[0] === 'string' : p?.name !== undefined);
+    const named = new Set((options.series ?? [])
+      .filter(s => Array.isArray(s.data) && s.data.some(isNamed))
+      .map(s => s.xAxis ?? 0));
+    const relabel = (axis: AxisOptions, i: number): AxisOptions => {
+      if (!axis?.categories || !(named.has(i) || (axis.id !== undefined && named.has(axis.id)))) return axis;
+      const { categories: _parent, ...own } = axis;
+      return { ...own, type: 'category' };
     };
+    return { ...options, xAxis: Array.isArray(options.xAxis) ? options.xAxis.map(relabel) : relabel(options.xAxis, 0) };
+  }
 
-    this.state.addSeries(seriesCfg);
-    this.options = this.state.getConfig();
+  private runtimeConfig(series: BaseSeries): RuntimeSeriesConfig {
+    return series.config as RuntimeSeriesConfig;
+  }
 
-    const Ctor = ChartRegistry.getType(seriesCfg._internalType) || ChartRegistry.getType('line');
-    if (!Ctor) throw new Error('KatuCharts: no series type registered');
+  /** Records what changed through the series objects (data, visibility) in the user options. */
+  private syncUserOptions(): void {
+    const byUid = new Map((this.originalUserOptions.series as UserSeries[]).map(s => [s._uid, s]));
+    for (const series of this.seriesInstances) {
+      const cfg = this.runtimeConfig(series);
+      const own = byUid.get(cfg._uid);
+      /** An indicator draws several series from one entry: those keep their own state. */
+      if (!own || isIndicatorType(own.type)) continue;
+      if (cfg._dataChanged) {
+        own.data = cfg._dataSource = cfg._processedData;
+        cfg._dataChanged = false;
+      }
+      if (series.userVisible !== undefined) {
+        own.visible = series.userVisible;
+        series.userVisible = undefined;
+      }
+    }
+  }
 
-    const instance = new Ctor(seriesCfg) as BaseSeries;
-    this.seriesInstances.push(instance);
+  /** Whether the config itself depends on the points: padded categories, indicators, row labels. */
+  private configFollowsData(): boolean {
+    return [...this.options.xAxis, ...this.options.yAxis].some(a => (a.categories?.length ?? 0) > 0)
+      || this.options.series.some(s => PARSED_FROM_DATA_TYPES.has(s._internalType))
+      || this.hasIndicators();
+  }
 
-    if (redraw) this.redraw();
+  private hasIndicators(): boolean {
+    return (this.originalUserOptions.series as UserSeries[]).some(s => isIndicatorType(s.type));
+  }
+
+  private syncConfigToData(): boolean {
+    if (!this.seriesInstances.some(s => this.runtimeConfig(s)._dataChanged) || !this.configFollowsData()) return false;
+    this.applyConfig();
+    return true;
+  }
+
+  /**
+   * Rebuilds the config and hands it to the series. A series that is still there
+   * with the same type keeps its object; anything else asks for a full redraw.
+   */
+  private applyConfig(): void {
+    const previous = this.options;
+    const config = this.buildConfig();
+
+    /** One user series can expand into several (indicators), told apart by their order. */
+    const keyer = () => {
+      const seen = new Map<number, number>();
+      return (cfg: InternalSeriesConfig): string => {
+        const uid = (cfg as RuntimeSeriesConfig)._uid;
+        const nth = seen.get(uid) ?? 0;
+        seen.set(uid, nth + 1);
+        return `${uid}:${nth}`;
+      };
+    };
+    const before = this.seriesInstances;
+    const currentKey = keyer();
+    const left = new Map(before.map(s => [currentKey(s.config), s]));
+
+    const nextKey = keyer();
+    this.seriesInstances = config.series.map(cfg => {
+      const key = nextKey(cfg);
+      const series = left.get(key);
+      if (series?.userVisible !== undefined) cfg.visible = series.userVisible;
+      if (!series || series.config._internalType !== cfg._internalType) {
+        const created = this.createSeries(cfg);
+        created.userVisible = series?.userVisible;
+        return created;
+      }
+      left.delete(key);
+      const wasVisible = series.visible;
+      const groupOptions = GROUP_OPTIONS.map(k => series.config[k]);
+      series.adoptConfig(cfg);
+      /** Compared once adopted: several types set options of their own (`clip`) on the config they get. */
+      if (GROUP_OPTIONS.some((k, i) => !deepEqual(groupOptions[i], cfg[k]))) this.structureChanged = true;
+      if (series.visible !== wasVisible) {
+        series['group']?.interrupt().attr('opacity', cfg.opacity ?? 1).style('display', series.visible ? '' : 'none');
+      }
+      return series;
+    });
+    left.forEach(series => series.destroy());
+
+    this.state.setConfig(config);
+    this.options = config;
+    if (left.size > 0
+        || this.seriesInstances.length !== before.length
+        || this.seriesInstances.some((s, i) => s !== before[i])
+        || !!previous.chart.inverted !== !!config.chart.inverted
+        || !!previous.chart.polar !== !!config.chart.polar) {
+      this.structureChanged = true;
+    }
+  }
+
+  /** Replaces the parts drawn once per chart (tooltip, legend, frame...) whose options changed. */
+  private refreshComponents(before: InternalConfig): void {
+    const now = this.options;
+    const changed = (key: keyof InternalConfig) => !deepEqual(before[key], now[key]);
+    const restyled = (['backgroundColor', 'borderWidth', 'borderColor', 'borderRadius'] as const)
+      .some(k => before.chart[k] !== now.chart[k]);
+
+    if (restyled) this.applyChartStyles();
+    if ((['plotBackgroundColor', 'plotBorderWidth', 'plotBorderColor', 'plotShadow'] as const)
+      .some(k => before.chart[k] !== now.chart[k])) this.applyPlotStyles();
+    if (changed('tooltip')) this.createTooltip();
+    if (changed('legend') || restyled) this.createLegend();
+    if (changed('credits')) this.createCredits();
+    if (changed('exporting')) this.createExportButton();
+    if (!deepEqual(this.crosshairOptions(before), this.crosshairOptions(now))) this.createCrosshair();
+  }
+
+  /**
+   * Brings the chart to the current user options, after any of them changed.
+   */
+  private applyUserOptions(redraw: boolean, animation?: boolean | { duration?: number }, resize = false): void {
+    const before = this.options;
+    this.applyConfig();
+
+    if (!deepEqual(before.responsive, this.options.responsive)) {
+      this.setupResponsive();
+      if (this.updateActiveRules(this.chartWidth, this.chartHeight)) this.applyConfig();
+    }
+    if (resize) {
+      if (this.options.chart.height != null) this.autoHeight = false;
+      const { width, height } = this.measureSize();
+      if (width !== this.chartWidth || height !== this.chartHeight) {
+        if (this.updateActiveRules(width, height)) this.applyConfig();
+        this.applySize(width, height);
+        this.structureChanged = true;
+      }
+    }
+    this.refreshComponents(before);
+    this.buildAxes();
+    this.interactions.refresh(before);
+    if (!deepEqual(before.navigator, this.options.navigator) || !deepEqual(before.rangeSelector, this.options.rangeSelector)) {
+      this.setupStock();
+    }
+    if (!redraw) return;
+
+    try {
+      this.animatedRedraw(this.updateDuration(animation));
+    } catch {
+      this.redraw();
+    }
+    this.stock?.refreshData();
+    this.credits?.refresh();
+  }
+
+  /**
+   * Update transitions run at the chart-level animation duration when one is
+   * configured (`chart.animation.duration`), matching the conventional contract
+   * that update animation is governed by the chart, not the series.
+   */
+  private updateDuration(animation?: boolean | { duration?: number }): number {
+    const setting = (animation ?? this.options.chart.animation) as boolean | { duration?: number } | undefined;
+    if (setting === false) return 0;
+    return typeof setting === 'object' ? setting?.duration ?? 300 : 300;
+  }
+
+  addSeries(options: SeriesOptions, redraw = true, animation?: boolean | { duration?: number }): BaseSeries {
+    const added = adoptUserSeries(deepClone(options));
+    this.syncUserOptions();
+    this.originalUserOptions = {
+      ...this.originalUserOptions,
+      series: [...(this.originalUserOptions.series ?? []), added],
+    };
+    this.applyUserOptions(redraw, animation);
+    const instance = this.seriesInstances.find(s => this.runtimeConfig(s)._uid === added._uid)!;
+    this.events.emit('state:seriesAdded', instance.config);
     return instance;
   }
 
+  private updateSeriesOptions(series: BaseSeries, options: Partial<SeriesOptions>, redraw: boolean): void {
+    const uid = this.runtimeConfig(series)._uid;
+    this.syncUserOptions();
+    if (options.visible !== undefined) series.userVisible = undefined;
+    /** Its points may have been edited in place, which comparing them cannot tell. */
+    this.drawn.delete(series);
+    this.originalUserOptions = {
+      ...this.originalUserOptions,
+      series: (this.originalUserOptions.series as UserSeries[]).map(s => (s._uid === uid ? mergeSeriesOptions(s, options) : s)),
+    };
+    this.applyUserOptions(redraw);
+  }
+
+  /** Shows a drilldown series in place of the current ones, which are kept for the way back. */
+  private drillTo(series: SeriesOptions): void {
+    this.syncUserOptions();
+    this.drillLevels.push({ series: this.originalUserOptions.series as UserSeries[], instances: this.seriesInstances });
+    this.showSeries([adoptUserSeries(deepClone(series))]);
+  }
+
+  private drillBackTo(level: number): void {
+    const saved = this.drillLevels[level];
+    if (!saved) return;
+    this.drillLevels.length = level;
+    this.seriesInstances = [...new Set([...this.seriesInstances, ...saved.instances])];
+    this.showSeries(saved.series);
+  }
+
+  private showSeries(series: UserSeries[]): void {
+    this.originalUserOptions = { ...this.originalUserOptions, series };
+    this.applyConfig();
+    this.redraw();
+    this.credits?.refresh();
+  }
+
   get(id: string): BaseSeries | AxisInstance | undefined {
+    this.drawPendingData();
     const series = this.seriesInstances.find(s => s.config.id === id);
     if (series) return series;
     const xAxis = this.xAxes.find(a => a.config.id === id);
@@ -1222,110 +1681,95 @@ export class Chart {
     return this.yAxes.find(a => a.config.id === id);
   }
 
-  private canReuseSeriesInstances(newConfig: InternalConfig): boolean {
-    if (this.seriesInstances.length !== newConfig.series.length) return false;
-
-    return this.seriesInstances.every((series, index) =>
-      series.config._internalType === newConfig.series[index]?._internalType
-    );
-  }
-
-  private syncSeriesInstances(newConfig: InternalConfig): void {
-    for (let i = 0; i < this.seriesInstances.length; i++) {
-      const series = this.seriesInstances[i];
-      const hasExplicitVisible = 'visible' in newConfig.series[i];
-      const nextConfig = {
-        ...newConfig.series[i],
-        visible: hasExplicitVisible ? newConfig.series[i].visible : series.visible,
-      };
-
-      this.options.series[i] = nextConfig;
-      series.config = nextConfig;
-      series.visible = nextConfig.visible !== false;
-      series.processData();
+  /**
+   * Merges new options into the chart, as Highcharts does: objects merge, an
+   * axis object goes to the first axis and axis arrays go by id or position.
+   * The series list says which series the chart has, so a shorter one removes
+   * the others; pass `oneToOne: false` to keep them, or `true` to also drop
+   * axes the new options leave out.
+   */
+  update(
+    options: Partial<KatuChartsOptions>,
+    redraw = true,
+    oneToOne?: boolean,
+    animation?: boolean | { duration?: number }
+  ): void {
+    if (this.destroyed) return;
+    options = options || {};
+    this.syncUserOptions();
+    const visibleBefore = new Map((this.originalUserOptions.series as UserSeries[]).map(s => [s._uid, s.visible]));
+    this.originalUserOptions = mergeUserOptions(this.originalUserOptions, options, { oneToOne });
+    const revisited = new Set((this.originalUserOptions.series as UserSeries[])
+      .filter(s => s.visible !== visibleBefore.get(s._uid)).map(s => s._uid));
+    for (const series of this.seriesInstances) {
+      if (revisited.has(this.runtimeConfig(series)._uid)) series.userVisible = undefined;
     }
+
+    const { chart } = options;
+    this.applyUserOptions(redraw, animation, !!chart && ('width' in chart || 'height' in chart));
   }
 
   /**
-   * The user options are kept and re-merged on update/responsive passes, so
-   * their `series` must already be a clean array: a `{}` placeholder or a
-   * primitive would otherwise reach code that calls array methods on it.
+   * A series changed its data. The first change is drawn at once; the ones that
+   * follow within the same frame are drawn together in the next, so a burst of
+   * points costs one redraw.
    */
-  private static withNormalizedSeries<T extends Partial<KatuChartsOptions>>(options: T): T {
-    // An undefined `series` means "not given" (deepMerge skips it), not "no series".
-    if (!options || typeof options !== 'object' || options.series === undefined) return options;
-    return { ...options, series: OptionsParser.normalizeSeriesList(options.series) };
+  private onDataChanged(series: BaseSeries, duration: number, replay: boolean): void {
+    if (this.destroyed || !this.seriesInstances.includes(series)) return;
+    if (this.options.chart.animation === false) duration = 0;
+    if (!this.pendingData) this.pendingData = { duration, replay: new Set() };
+    this.pendingData.duration = Math.max(this.pendingData.duration, duration);
+    if (replay) this.pendingData.replay.add(series);
+    if (this.dataFrame === null || this.firingDrawEvents) this.drawPendingData();
+    /** Drawing waits for the next frame, but indicators can be read right after the points they follow. */
+    else if (this.hasIndicators()) this.syncConfigToData();
   }
 
-  update(options: Partial<KatuChartsOptions>, redraw = true): void {
-    options = Chart.withNormalizedSeries(options || {});
-    if (!this.isResponsiveUpdate) {
-      this.originalUserOptions = deepMerge(
-        deepClone(this.originalUserOptions),
-        options as any,
-      );
-    }
-    const parser = new OptionsParser();
-    const external = this.optionsToExternal();
-    const merged = deepMerge(external, options) as KatuChartsOptions;
-    if (Array.isArray(options.series) && Array.isArray(merged.series) && Array.isArray(external.series)) {
-      for (let i = 0; i < options.series.length && i < external.series.length; i++) {
-        merged.series[i] = deepMerge(external.series[i], options.series[i]);
-      }
-    }
-    if (options.chart?.type && Array.isArray(merged.series)) {
-      merged.series.forEach((s, i) => {
-        const updatedType = Array.isArray(options.series) ? (options.series[i] as { type?: string })?.type : undefined;
-        if ((this.options.series[i] as { _typeFromChart?: boolean })?._typeFromChart && !updatedType) {
-          delete (s as { type?: string }).type;
-        }
+  private drawPendingData(): void {
+    const pending = this.pendingData;
+    if (!pending) return;
+    this.pendingData = null;
+    if (this.dataFrame === null) {
+      this.dataFrame = requestFrame(() => {
+        this.dataFrame = null;
+        this.drawPendingData();
       });
     }
-    const newConfig = parser.parse(merged);
-    const canReuseSeries = this.canReuseSeriesInstances(newConfig);
-    this.state.updateConfig(newConfig);
-    this.options = this.state.getConfig();
-
-    if (canReuseSeries) {
-      this.buildAxes();
-      this.syncSeriesInstances(newConfig);
-    }
-
-    if (redraw) {
-      if (!canReuseSeries) {
-        this.redraw();
-      } else {
-        /**
-         * Update transitions run at the chart-level animation duration when one
-         * is configured (`chart.animation.duration`), matching the conventional
-         * contract that update animation is governed by the chart, not the series.
-         */
-        const chartAnim = this.options.chart?.animation as boolean | { duration?: number } | undefined;
-        const duration = chartAnim === false
-          ? 0
-          : (typeof chartAnim === 'object' ? chartAnim?.duration ?? 300 : 300);
-        try {
-          this.animatedRedraw(duration);
-        } catch {
-          this.redraw();
-        }
-      }
-    }
+    this.drawChanges(pending.duration, pending.replay);
   }
 
   animatedRedraw(duration = 500): void {
+    if (this.destroyed) return;
+    this.pendingData = null;
+    this.drawChanges(duration);
+  }
+
+  /**
+   * Redraws in place: series move to their new geometry instead of being
+   * created again. `replay` is set when only data changed, and holds the series
+   * that may run their entry animation.
+   */
+  private drawChanges(duration: number, replay?: Set<BaseSeries>): void {
+    this.syncConfigToData();
+    if (this.structureChanged) {
+      this.redraw();
+      return;
+    }
+    this.withTime(() => this.drawSeriesChanges(duration, replay));
+    this.fireDrawEvents('render', 'redraw');
+  }
+
+  private drawSeriesChanges(duration: number, replay?: Set<BaseSeries>): void {
+    const framing = this.layoutFrame();
+    this.refreshLayout();
+    this.syncAxes();
     this.updateAxesDomains();
     this.updateTooltipCategories();
+    this.axes.refreshAxes();
+    this.updateZoomClip();
+    this.interactions.syncResetButton();
 
-    for (const axis of this.xAxes) {
-      axis.animateAxis(this.axisGroup as any, this.layout.plotArea, duration);
-    }
-    for (const axis of this.yAxes) {
-      axis.animateAxis(this.axisGroup as any, this.layout.plotArea, duration);
-    }
-
-    const typeCount = new Map<string, number>();
-    const typeIndex = new Map<string, number>();
+    const slots = this.computeGroupSlots();
     const stackCount = new Map<string, number>();
     const stackIdx = new Map<string, number>();
     const stackAccumPos = new Map<string, Map<number | string, number>>();
@@ -1335,8 +1779,6 @@ export class Chart {
     const stackTotalsNeg2 = new Map<string, Map<number | string, number>>();
     for (const s of this.seriesInstances) {
       if (!s.visible) continue;
-      const t = s.config._internalType;
-      typeCount.set(t, (typeCount.get(t) || 0) + 1);
       if (s.config.stacking) {
         const sk = buildSK(s.config);
         stackCount.set(sk, (stackCount.get(sk) || 0) + 1);
@@ -1347,15 +1789,21 @@ export class Chart {
     }
     const stackTotalsAbs2 = this.buildAbsStackTotals(stackTotalsPos2, stackTotalsNeg2);
 
+    /**
+     * Data streaming in faster than the moves it starts would leave every shape
+     * near its old place, and starting a move for each takes longer than a
+     * frame. After a few such redraws everything goes straight to its place.
+     */
+    const now = Date.now();
+    this.stream.rapid = replay && now - this.stream.last < duration / 3 ? this.stream.rapid + 1 : 0;
+    this.stream.last = now;
+    if (this.stream.rapid > 1) duration = 0;
+
     for (let i = 0; i < this.seriesInstances.length; i++) {
       const series = this.seriesInstances[i];
       if (!series.visible) continue;
 
       const cfg = this.options.series[i];
-      const t = cfg._internalType;
-      const idxInType = typeIndex.get(t) || 0;
-      typeIndex.set(t, idxInType + 1);
-
       let totalOfType: number;
       let idxOfType: number;
       let stackOffsetsPos: Map<number | string, number> | undefined;
@@ -1370,95 +1818,136 @@ export class Chart {
         stackOffsetsNeg = new Map(stackAccumNeg.get(sk)!);
         stackTotals = stackTotalsAbs2.get(sk);
       } else {
-        totalOfType = typeCount.get(t) || 1;
-        idxOfType = idxInType;
+        totalOfType = slots[i].count;
+        idxOfType = slots[i].index;
       }
 
-      series.updateContext({
+      const next: Partial<SeriesContext> = {
         xAxis: this.xAxes[cfg._xAxisIndex] || this.xAxes[0],
         yAxis: this.yAxes[cfg._yAxisIndex] || this.yAxes[0],
         totalSeriesOfType: totalOfType,
         indexInType: idxOfType,
+        stackGroupCount: slots[i].count,
+        stackGroupIndex: slots[i].index,
+        inverted: !!this.options.chart.inverted,
         stackOffsets: stackOffsetsPos,
         stackOffsetsPos,
         stackOffsetsNeg,
         stackTotals,
-      });
-
-      series.animateUpdate(duration);
-
+        chartWidth: this.chartWidth,
+        colorIndex: i,
+        colors: this.options.colors,
+        allSeries: this.seriesInstances,
+        legendConfig: this.options.legend,
+        colorAxisOffset: this.layout.colorAxisOffset,
+        pane: this.options.pane,
+        backgroundColor: this.options.chart.backgroundColor,
+        animate: duration > 0 && this.options.chart.animation !== false && cfg.animation !== false
+          && (!replay || replay.has(series)),
+      };
+      series.updateContext(next);
       if (cfg.stacking) {
         accumulateSignedStackTotals(series.data, stackAccumPos.get(buildSK(cfg))!, stackAccumNeg.get(buildSK(cfg))!);
       }
+
+      const inputs = this.drawInputs(series, next);
+      const last = this.drawn.get(series);
+      /** Labels are written again: a formatter can read anything. */
+      if (last && series.isRepeatable && !cfg.dataLabels?.enabled && sameInputs(last, inputs)) continue;
+      this.drawn.set(series, inputs);
+
+      if (duration > 0) series.animateUpdate(duration);
+      else series.redraw();
+      series.refreshHover();
+      this.renderSharedDataLabels(series, cfg, next.xAxis!, next.yAxis!);
     }
 
     this.declutterColumnDataLabels();
+    this.reorderSeriesByZIndex();
     this.renderStackLabels();
-    this.renderTitles();
-    this.renderLegend();
-    this.fireEvent('render');
+    this.raiseplotLineLabels();
+
+    /** New points leave the titles alone, and the legend too unless it lists points or the plot moved. */
+    if (!replay || framing !== this.layoutFrame()) {
+      this.renderTitles();
+      this.renderLegend();
+    } else if (this.options.legend.labelFormatter || this.options.legend.bubbleLegend?.enabled || this.seriesInstances.some(s => s.getMultiLegendItems())) {
+      this.renderLegend();
+    }
+    this.refreshFixedOverlay();
+  }
+
+  private layoutFrame(): string {
+    const { plotArea, titleArea, subtitleArea, legendArea } = this.layout;
+    return JSON.stringify([plotArea, titleArea, subtitleArea, legendArea]);
+  }
+
+  /** The pinned axes of a scrollable chart are copies, so they follow every redraw. */
+  private refreshFixedOverlay(): void {
+    if (!this.fixedAxisOverlay) return;
+    this.exportButton?.updatePosition(this.chartWidth, this.chartHeight);
+    this.createFixedAxisOverlay();
   }
 
   redraw(): void {
-    this.computeLayout();
+    if (this.destroyed) return;
+    this.pendingData = null;
+    this.syncConfigToData();
+    this.structureChanged = false;
 
-    this.plotGroup.attr('transform', `translate(${this.layout.plotArea.x},${this.layout.plotArea.y})`);
-    this.renderer.updateClipPath(
-      this.clipPathId,
-      -this.clipMargin, -this.clipMargin,
-      this.layout.plotArea.width + 2 * this.clipMargin,
-      this.layout.plotArea.height + 2 * this.clipMargin
-    );
-
+    this.refreshLayout();
     this.buildAxes();
-    this.seriesInstances.forEach(s => s.destroy());
-    this.seriesInstances = [];
-    this.buildSeries();
+    this.seriesInstances.forEach(s => s.reset());
     this.renderAll();
 
-    if (this.tooltip) this.tooltip.updatePlotArea(this.layout.plotArea);
     this.renderTitles();
-    this.fireEvent('redraw');
+    this.refreshFixedOverlay();
+    this.interactions.syncResetButton();
+    this.interactions.refreshAccessibility();
+    this.fireDrawEvents('redraw');
   }
 
   reflow(): void {
-    if (this.options.chart.width) return;
+    if (this.destroyed || this.options.chart.width) return;
 
+    const { width, height } = this.measureSize();
+    if (width === this.chartWidth && height === this.chartHeight) return;
+
+    if (this.updateActiveRules(width, height)) {
+      const before = this.options;
+      this.applyConfig();
+      this.refreshComponents(before);
+    }
+
+    this.setSize(width, height);
+  }
+
+  /** The size the chart should have: configured, or what the container offers. */
+  private measureSize(): { width: number; height: number } {
     const dims = getElementDimensions(this.container, this.getDefaultHeightAspectRatio());
-    let newWidth = dims.width;
-    let newHeight = this.resolveHeight(this.options.chart.height, dims.height);
+    let width = (this.options.chart.width as number) || dims.width;
+    let height = this.resolveHeight(this.options.chart.height, dims.height);
 
-    const scrollable = (this.options.chart as any).scrollablePlotArea as { minWidth?: number; minHeight?: number } | undefined;
-    if (scrollable?.minWidth && scrollable.minWidth > newWidth) newWidth = scrollable.minWidth;
-    if (scrollable?.minHeight && scrollable.minHeight > newHeight) newHeight = scrollable.minHeight;
+    const scrollable = this.options.chart.scrollablePlotArea;
+    if (scrollable?.minWidth && scrollable.minWidth > width) width = scrollable.minWidth;
+    if (scrollable?.minHeight && scrollable.minHeight > height) height = scrollable.minHeight;
 
     if (this.autoHeight && !scrollable?.minHeight) {
       const prevWidth = this.chartWidth;
-      this.chartWidth = newWidth;
-      newHeight = this.fitHeightToContent(newHeight);
+      this.chartWidth = width;
+      height = this.fitHeightToContent(height);
       this.chartWidth = prevWidth;
     }
-
-    if (newWidth === this.chartWidth && newHeight === this.chartHeight) return;
-
-    if (this.responsiveEngine) {
-      const result = this.responsiveEngine.evaluate(newWidth, newHeight);
-      if (result.changed) {
-        const rules = this.responsiveEngine.getRules();
-        let effective = deepClone(this.originalUserOptions) as any;
-        for (const idx of result.matchingIndices) {
-          effective = this.mergeResponsiveChartOptions(effective, rules[idx].chartOptions as any);
-        }
-        this.isResponsiveUpdate = true;
-        this.update(effective, false);
-        this.isResponsiveUpdate = false;
-      }
-    }
-
-    this.setSize(newWidth, newHeight);
+    return { width, height };
   }
 
   setSize(width: number, height: number): void {
+    if (this.destroyed) return;
+    this.applySize(width, height);
+    this.redraw();
+  }
+
+  private applySize(width: number, height: number): void {
     this.chartWidth = width;
     this.chartHeight = height;
     this.renderer.setSize(width, height);
@@ -1470,7 +1959,6 @@ export class Chart {
 
     this.exportButton?.updatePosition(width, height);
     this.credits?.updatePosition(width, height);
-    this.redraw();
   }
 
   /** The current visible outer size — the scrollable viewport for scrollable charts, else the chart. */
@@ -1492,7 +1980,7 @@ export class Chart {
       this.setSize(viewportWidth, viewportHeight);
       return;
     }
-    const sp = (this.options.chart as any).scrollablePlotArea as { minWidth?: number; minHeight?: number } | undefined;
+    const sp = this.options.chart.scrollablePlotArea;
     this.scrollableOuterWidth = viewportWidth;
     this.scrollableOuterHeight = viewportHeight;
     this.scrollableInner.style.width = viewportWidth + 'px';
@@ -1504,27 +1992,60 @@ export class Chart {
   }
 
   setTitle(titleOptions: { text?: string } | null, subtitleOptions?: { text?: string } | null): void {
-    if (titleOptions) {
-      this.options.title = deepMerge(this.options.title, titleOptions);
-      this.originalUserOptions.title = deepMerge(this.originalUserOptions.title || {} as any, titleOptions);
+    const change: Partial<KatuChartsOptions> = {};
+    if (titleOptions) change.title = titleOptions;
+    if (subtitleOptions) change.subtitle = subtitleOptions;
+    this.originalUserOptions = mergeUserOptions(this.originalUserOptions, change);
+    this.applyConfig();
+
+    /** A title of another height moves the plot; otherwise only the text is drawn again. */
+    const next = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight);
+    if (next.plotArea.y !== this.layout.plotArea.y || next.plotArea.height !== this.layout.plotArea.height) {
+      this.animatedRedraw(this.updateDuration());
+    } else {
+      this.layout.titleArea = next.titleArea;
+      this.layout.subtitleArea = next.subtitleArea;
+      this.renderTitles();
+      this.refreshFixedOverlay();
     }
-    if (subtitleOptions) {
-      this.options.subtitle = deepMerge(this.options.subtitle, subtitleOptions);
-      this.originalUserOptions.subtitle = deepMerge(this.originalUserOptions.subtitle || {} as any, subtitleOptions);
-    }
-    this.renderTitles();
   }
 
   addAxis(options: AxisOptions, isX = true, redraw = true): AxisInstance {
-    const axes = isX ? this.options.xAxis : this.options.yAxis;
-    const newAxis = { ...options, index: axes.length, isX } as any;
-    axes.push(newAxis);
+    const key = isX ? 'xAxis' : 'yAxis';
+    const count = this.options[key].length;
+    this.originalUserOptions = mergeUserOptions(
+      { ...this.originalUserOptions, [key]: this.originalUserOptions[key] ?? {} },
+      { [key]: [...Array.from({ length: count }, () => ({})), options] }
+    );
+    this.structureChanged = true;
+    this.applyUserOptions(redraw);
+    return (isX ? this.xAxes : this.yAxes)[count];
+  }
 
-    const instance = createAxis(newAxis, this.layout.plotArea);
-    (isX ? this.xAxes : this.yAxes).push(instance);
-
-    if (redraw) this.redraw();
-    return instance;
+  /**
+   * Swaps callback functions wherever the options hold them, without redrawing:
+   * what is drawn already keeps its text, and the next draw, tooltip or event
+   * uses the new ones. For wrappers that get equal options with fresh closures.
+   */
+  replaceCallbacks(replacements: ReadonlyMap<Function, Function>): void {
+    const seen = new Set<object>();
+    const visit = (node: any): void => {
+      if (node === null || typeof node !== 'object' || seen.has(node)) return;
+      if (!Array.isArray(node) && Object.getPrototypeOf(node) !== Object.prototype) return;
+      seen.add(node);
+      for (const key of Object.keys(node)) {
+        const value = node[key];
+        if (typeof value === 'function') {
+          if (replacements.has(value)) node[key] = replacements.get(value);
+        } else if (typeof value === 'object') {
+          visit(value);
+        }
+      }
+    };
+    visit(this.originalUserOptions);
+    visit(this.options);
+    visit((this.legend as any)?.config);
+    this.axes.invalidate();
   }
 
   showLoading(text?: string): void {
@@ -1550,6 +2071,12 @@ export class Chart {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    this.pendingData = null;
+    if (this.dataFrame !== null) {
+      cancelFrame(this.dataFrame);
+      this.dataFrame = null;
+    }
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -1571,11 +2098,38 @@ export class Chart {
     if (loading) loading.remove();
     const tooltipEl = this.container.querySelector('.katucharts-tooltip');
     if (tooltipEl) tooltipEl.remove();
-    this.container.querySelectorAll('.katucharts-title-html, .katucharts-subtitle-html').forEach(el => el.remove());
+    this.container.querySelectorAll('.katucharts-title-html, .katucharts-subtitle-html, .katucharts-caption-html').forEach(el => el.remove());
+    this.scrollableInner?.remove();
+    this.scrollableInner = null;
+    this.fixedAxisOverlay?.remove();
+    this.fixedAxisOverlay = null;
+  }
+
+  private prepareExport(): void {
+    this.drawPendingData();
+    this.interactions.hideFocusOutline();
   }
 
   getSVG(): string {
+    this.prepareExport();
     return this.exporter.getSVG();
+  }
+
+  getContainer(): HTMLElement {
+    return this.container;
+  }
+
+  getSeries(): BaseSeries[];
+  getSeries(index: number): BaseSeries | undefined;
+  getSeries(index?: number): BaseSeries[] | BaseSeries | undefined {
+    return index === undefined ? this.seriesInstances : this.seriesInstances[index];
+  }
+
+  getAxis(isX?: boolean): AxisInstance[];
+  getAxis(isX: boolean, index: number): AxisInstance | undefined;
+  getAxis(isX = true, index?: number): AxisInstance[] | AxisInstance | undefined {
+    const axes = isX ? this.xAxis : this.yAxis;
+    return index === undefined ? axes : axes[index];
   }
 
   getSeriesInstances(): BaseSeries[] {
@@ -1587,23 +2141,26 @@ export class Chart {
   }
 
   getXAxes(): AxisInstance[] {
-    return this.xAxes;
+    return this.xAxis;
   }
 
   /** Highcharts-style axis arrays: `chart.xAxis[0].setExtremes(...)`. */
   get xAxis(): AxisInstance[] {
+    this.drawPendingData();
     return this.xAxes;
   }
 
   get yAxis(): AxisInstance[] {
+    this.drawPendingData();
     return this.yAxes;
   }
 
   getYAxes(): AxisInstance[] {
-    return this.yAxes;
+    return this.yAxis;
   }
 
   private handleExportAction(type: string): void {
+    this.prepareExport();
     this.exporter.handleExportAction(type);
   }
 
@@ -1620,14 +2177,12 @@ export class Chart {
   }
 
   exportChart(exportingOptions?: Partial<ExportingOptions>, _chartOptions?: Partial<KatuChartsOptions>): void {
+    this.prepareExport();
     this.exporter.exportChart(exportingOptions);
   }
 
   print(): void {
+    this.prepareExport();
     this.exporter.print();
-  }
-
-  private optionsToExternal(): KatuChartsOptions {
-    return this.exporter.optionsToExternal();
   }
 }

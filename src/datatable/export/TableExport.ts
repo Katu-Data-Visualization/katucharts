@@ -3,6 +3,8 @@
  */
 
 import type { ExportTableOptions, InternalColumnDef } from '../../types/datatable-options';
+import { escapeCsvCell, escapeHtml } from '../../utils/format';
+import { resolveCellValue } from '../columns/ColumnDef';
 
 export class TableExport {
   static exportCSV(
@@ -51,19 +53,20 @@ export class TableExport {
   ): string {
     const delimiter = options?.delimiter ?? ',';
     const lineDelimiter = options?.lineDelimiter ?? '\n';
+    const decimalPoint = options?.decimalPoint ?? '.';
     const includeHeaders = options?.includeHeaders !== false;
     const visibleCols = columns.filter(c => c._visible);
 
     const lines: string[] = [];
 
     if (includeHeaders) {
-      lines.push(visibleCols.map(c => TableExport.escapeCSV(c.title ?? c.field, delimiter)).join(delimiter));
+      lines.push(visibleCols.map(c => escapeCsvCell(c.title ?? c.field, delimiter)).join(delimiter));
     }
 
     for (const row of data) {
       const values = visibleCols.map(col => {
-        const val = row[col.field];
-        return TableExport.escapeCSV(val != null ? String(val) : '', delimiter);
+        const val = resolveCellValue(row, col);
+        return escapeCsvCell(typeof val === 'number' ? String(val).replace('.', decimalPoint) : val, delimiter);
       });
       lines.push(values.join(delimiter));
     }
@@ -82,7 +85,7 @@ export class TableExport {
     const rows = data.map(row => {
       const obj: Record<string, any> = {};
       for (const col of visibleCols) {
-        obj[col.field] = row[col.field];
+        obj[col.field] = resolveCellValue(row, col);
       }
       return obj;
     });
@@ -102,46 +105,21 @@ export class TableExport {
     ];
 
     for (const col of visibleCols) {
-      lines.push(`<th>${TableExport.escapeHTML(col.title ?? col.field)}</th>`);
+      lines.push(`<th>${escapeHtml(col.title ?? col.field)}</th>`);
     }
     lines.push('</tr></thead><tbody>');
 
     for (const row of data) {
       lines.push('<tr>');
       for (const col of visibleCols) {
-        const val = row[col.field];
-        lines.push(`<td>${TableExport.escapeHTML(val != null ? String(val) : '')}</td>`);
+        const val = resolveCellValue(row, col);
+        lines.push(`<td>${escapeHtml(val ?? '')}</td>`);
       }
       lines.push('</tr>');
     }
 
     lines.push('</tbody></table></body></html>');
     return lines.join('');
-  }
-
-  /**
-   * Escapes a CSV field: neutralizes spreadsheet formula injection by prefixing
-   * cells that begin with =, +, -, @, tab or CR with a single quote (plain
-   * numbers exempted), then quotes per RFC 4180 when the field contains the
-   * delimiter, a double quote, or a line break.
-   */
-  private static escapeCSV(value: string, delimiter: string): string {
-    let str = value;
-    if (/^[=+\-@\t\r]/.test(str) && !/^-?\d+(?:[.,]\d+)?$/.test(str)) {
-      str = "'" + str;
-    }
-    if (str.includes(delimiter) || str.includes('"') || str.includes('\n') || str.includes('\r')) {
-      return '"' + str.replace(/"/g, '""') + '"';
-    }
-    return str;
-  }
-
-  private static escapeHTML(str: string): string {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 
   private static downloadBlob(blob: Blob, filename: string): void {

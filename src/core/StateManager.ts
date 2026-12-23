@@ -4,7 +4,7 @@
 
 import type { InternalConfig, InternalSeriesConfig, AxisOptions, SeriesOptions } from '../types/options';
 import { EventBus } from './EventBus';
-import { deepMerge, deepClone } from '../utils/deepMerge';
+import { deepMerge } from '../utils/deepMerge';
 
 export class StateManager {
   private config: InternalConfig;
@@ -17,6 +17,12 @@ export class StateManager {
 
   getConfig(): InternalConfig {
     return this.config;
+  }
+
+  /** Replaces the config, unlike `updateConfig`, which keeps keys the new one lacks. */
+  setConfig(config: InternalConfig): void {
+    this.config = config;
+    this.events.emit('state:configChanged', this.config);
   }
 
   updateConfig(partial: Partial<InternalConfig>): void {

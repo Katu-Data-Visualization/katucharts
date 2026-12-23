@@ -16,7 +16,7 @@ import type { InternalSeriesConfig } from '../../../types/options';
 import { CircosLayoutEngine, parseRadius, safeMinMax } from './CircosLayoutEngine';
 import type { ChromosomeDef, ChromosomeArc, CircosColorScaleName } from './CircosTypes';
 import { getColorInterpolator } from './CircosColorScales';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
 import {
   ENTRY_CIRCOS_DURATION,
   HOVER_DURATION,
@@ -426,7 +426,7 @@ export class CircosComparativeChart extends BaseSeries {
           this.context.events.emit('point:mouseover', {
             point: { name: `${d.sourceChrPrefixed}→${d.targetChrPrefixed}`, custom: d },
             index: blocks.indexOf(d), series: this, event,
-            plotX: 0, plotY: 0,
+            ...this.pointerPosition(event),
           });
         })
         .on('mouseout', (event: MouseEvent, d: PrefixedBlock) => {
@@ -437,6 +437,9 @@ export class CircosComparativeChart extends BaseSeries {
             point: { name: `${d.sourceChrPrefixed}→${d.targetChrPrefixed}` },
             index: blocks.indexOf(d), series: this, event,
           });
+        })
+        .on('click', (event: MouseEvent, d: PrefixedBlock) => {
+          this.firePointClick({ name: `${d.sourceChrPrefixed}→${d.targetChrPrefixed}`, custom: d } as any, blocks.indexOf(d), event);
         });
     }
   }

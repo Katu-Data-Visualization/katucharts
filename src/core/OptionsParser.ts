@@ -9,6 +9,8 @@ import type {
 import { defaultOptions } from '../options/defaults';
 import { NO_AXES_TYPES } from './chartTypes';
 import { deepMerge } from '../utils/deepMerge';
+import { ganttRow } from '../utils/ganttRows';
+import { heatmapRow } from '../utils/colorAxis';
 import { getPalette, getTheme } from '../utils/color';
 import { LicenseManager } from '../license/LicenseManager';
 import { expandIndicatorSeries } from '../indicators/expandIndicators';
@@ -30,6 +32,9 @@ export function getGlobalOptions(): Partial<KatuChartsOptions> {
 }
 
 export class OptionsParser {
+  /** Global options in force when the parser was made: a later `setOptions` only concerns later charts. */
+  private readonly globals = globalOptions;
+
   /**
    * Turns whatever arrived as `series` into an array of series objects. A single
    * series object is wrapped, as Highcharts does. Values that hold no series at
@@ -47,15 +52,94 @@ export class OptionsParser {
     return [];
   }
 
-  parse(userOptions: KatuChartsOptions): InternalConfig {
+  /** Whether the responsive rules in force are the library's own rather than the user's. */
+  usesBuiltInRules(userOptions: KatuChartsOptions): boolean {
+    return !userOptions.responsive?.rules && !this.globals.responsive?.rules;
+  }
+
+  /**
+   * `livePoints` holds, by series position, points that were already read (and
+   * maybe changed since): they are used as they are instead of the series' `data`.
+   */
+  parse(userOptions: KatuChartsOptions, livePoints?: ReadonlyMap<number, PointOptions[]>): InternalConfig {
     if (!userOptions || typeof userOptions !== 'object') userOptions = {} as KatuChartsOptions;
     if (userOptions.chart?.palette && !userOptions.colors) {
       userOptions = { ...userOptions, colors: getPalette(userOptions.chart.palette) };
     }
     const themeFragment = userOptions.theme ? getTheme(userOptions.theme) : undefined;
     const merged = this.mergeWithDefaults(userOptions, themeFragment);
-    const normalized = this.normalize(merged);
+    const normalized = this.normalize(merged, livePoints);
+    this.hideRowPositionLabels(normalized, userOptions);
+    this.applySeriesAxisDefaults(normalized, userOptions);
     return this.toInternal(normalized);
+  }
+
+  /**
+   * Gantt rows and forest plot studies are laid out by position, so numbers on
+   * their y axis mean nothing, and on a forest plot they print over the study
+   * names. They are hidden unless the user configured the ticks or labels.
+   *
+   * The result is fed back into `parse` by `chart.update`, where a hidden label
+   * looks like a user setting: `_rowLabelsHidden` keeps the tick length to
+   * restore when the axis stops being a row axis.
+   */
+  private hideRowPositionLabels(options: KatuChartsOptions, userOptions: KatuChartsOptions): void {
+    const yAxes = options.yAxis as any[];
+    const asList = (a: unknown): any[] => (Array.isArray(a) ? a : a ? [a] : []);
+    const userAxes = asList(userOptions.yAxis);
+    const globalAxes = asList(this.globals.yAxis);
+
+    yAxes.forEach((ax, i) => {
+      if (!ax) return;
+      const isConfigured = (a: any): boolean => !!a && (
+        a.categories?.length > 0 || a.tickPositions != null || a.tickInterval != null || a.tickAmount != null
+        || a.labels?.enabled !== undefined || a.labels?.formatter != null || a.labels?.format != null
+      );
+      let configured = isConfigured(userAxes[i]) || isConfigured(globalAxes[Array.isArray(this.globals.yAxis) ? i : 0]);
+      if (ax._rowLabelsHidden !== undefined) {
+        configured = ax.labels?.enabled !== false;
+        ax.labels = { ...ax.labels, enabled: true };
+        ax.tickLength = ax._rowLabelsHidden;
+        delete ax._rowLabelsHidden;
+      }
+      const series = (options.series as any[]).filter(s => (typeof s.yAxis === 'number' ? s.yAxis : 0) === i);
+      const rowsOnly = series.length > 0 && series.every(s => s.type === 'gantt'
+        || (s.type === 'forestplot' && s.showStudyLabels !== false && Array.isArray(s.data) && s.data.some((d: any) => d?.name)));
+      if (!rowsOnly || configured) return;
+
+      ax._rowLabelsHidden = ax.tickLength ?? 10;
+      ax.labels = { ...ax.labels, enabled: false };
+      ax.tickLength = 0;
+    });
+  }
+
+  /**
+   * Axis defaults that depend on the series drawn on it: a heatmap fills its
+   * numeric axes edge to edge, and gantt rows with categories run top down.
+   * Whatever the user configured stays.
+   */
+  private applySeriesAxisDefaults(options: KatuChartsOptions, userOptions: KatuChartsOptions): void {
+    const asList = (a: unknown): any[] => (Array.isArray(a) ? a : a ? [a] : []);
+    for (const key of ['xAxis', 'yAxis'] as const) {
+      const userAxes = asList(userOptions[key]);
+      const globalAxes = asList(this.globals[key]);
+      asList(options[key]).forEach((ax, i) => {
+        if (!ax) return;
+        const series = (options.series as any[]).filter(s => (typeof s[key] === 'number' ? s[key] : 0) === i);
+        const isOnly = (type: string): boolean => series.length > 0 && series.every(s => s.type === type);
+        let wanted: Record<string, unknown> = {};
+        if (isOnly('heatmap') && ax.type !== 'category') {
+          wanted = { startOnTick: false, endOnTick: false, minPadding: 0, maxPadding: 0 };
+        } else if (key === 'yAxis' && isOnly('gantt') && ax.type === 'category') {
+          wanted = { reversed: true };
+        }
+
+        const configured = [userAxes[i], globalAxes[Array.isArray(this.globals[key]) ? i : 0]];
+        for (const name of Object.keys(wanted)) {
+          if (configured.every(a => a?.[name] === undefined)) ax[name] = wanted[name];
+        }
+      });
+    }
   }
 
   /**
@@ -68,16 +152,22 @@ export class OptionsParser {
     userOptions: KatuChartsOptions,
     themeFragment?: Partial<KatuChartsOptions>
   ): KatuChartsOptions {
-    return deepMerge(
-      deepMerge({} as any, defaultOptions),
-      globalOptions as any,
-      (themeFragment ?? {}) as any,
-      userOptions as any
-    );
+    const layers = [defaultOptions, this.globals, themeFragment ?? {}] as any[];
+    const merged = deepMerge({} as any, ...layers, userOptions as any);
+
+    /** An axis that was a plain object keeps the defaults when more axes join it. */
+    for (const key of ['xAxis', 'yAxis', 'colorAxis']) {
+      if (!Array.isArray(merged[key])) continue;
+      const base = layers.map(l => l[key]).filter(a => a && !Array.isArray(a));
+      merged[key] = merged[key].map((axis: any) => (axis?._withDefaults ? deepMerge({} as any, ...base, axis) : axis));
+    }
+    return merged;
   }
 
-  private normalize(options: KatuChartsOptions): KatuChartsOptions {
+  private normalize(options: KatuChartsOptions, livePoints?: ReadonlyMap<number, PointOptions[]>): KatuChartsOptions {
     const result = { ...options };
+    /** What follows writes on the chart and axis options, which may still be the shared defaults. */
+    if (result.chart) result.chart = { ...result.chart };
 
     if (result.xAxis && !Array.isArray(result.xAxis)) {
       result.xAxis = [result.xAxis];
@@ -95,6 +185,9 @@ export class OptionsParser {
     if (!result.yAxis || (Array.isArray(result.yAxis) && result.yAxis.length === 0)) {
       result.yAxis = [deepMerge({} as any, defaultOptions.yAxis as any)];
     }
+
+    result.xAxis = (result.xAxis as AxisOptions[]).map(ax => ({ ...ax }));
+    result.yAxis = (result.yAxis as AxisOptions[]).map(ax => ({ ...ax }));
 
     for (const axes of [result.xAxis, result.yAxis]) {
       if (Array.isArray(axes)) {
@@ -166,35 +259,29 @@ export class OptionsParser {
       }
     }
 
-    const hasPolar = !!(result.chart as any)?.polar;
     const chartTypeForPolar = result.chart?.type;
-    if (hasPolar && Array.isArray(result.series)) {
+    const isPolarType = chartTypeForPolar === 'polar' || chartTypeForPolar === 'radar';
+    if (((result.chart as any)?.polar || isPolarType) && Array.isArray(result.series)) {
       result.series = result.series.map(s => {
-        const originalType = s.type || chartTypeForPolar || 'line';
-        const isLineLike = !s.type || s.type === 'line' || s.type === 'spline';
-        const isLineFromChart = !s.type && (chartTypeForPolar === 'line' || chartTypeForPolar === 'spline');
-        const out: any = {
-          ...s,
-          type: isLineLike ? 'radar' : s.type,
-        };
-        if (s.type === 'line' || s.type === 'spline' || isLineFromChart) {
-          out._polarSubType = 'line';
-        } else if (originalType === 'column' || originalType === 'bar') {
-          out._polarSubType = 'column';
-        }
+        const originalType = (s.type || chartTypeForPolar || 'line') as string;
+        const subType = OptionsParser.POLAR_SUB_TYPES[originalType];
+        if (s.type ? !subType : isPolarType) return s;
+        const out: any = { ...s, type: 'radar' };
+        if (subType) out._polarSubType = subType;
         return out;
       });
     }
     const chartColorAxis = Array.isArray(result.colorAxis) ? result.colorAxis[0] : result.colorAxis;
     if (Array.isArray(result.series)) {
-      result.series = result.series.map(s => {
-        const normalized = this.normalizeSeries(s, hasPolar && (!s.type || s.type === 'line' || s.type === 'spline') ? 'radar' : chartType, result.plotOptions);
+      result.series = result.series.map((s, i) => {
+        const normalized = this.normalizeSeries(s, chartType, result.plotOptions);
         if ((normalized.type === 'heatmap' || normalized.type === 'treemap') && chartColorAxis && !(normalized as any).colorAxis) {
           (normalized as any).colorAxis = chartColorAxis;
         }
         if (normalized.type === 'map' || normalized.type === 'mappoint' || normalized.type === 'flowmap') {
           this.applyMapTopLevelOptions(normalized as any, result, chartColorAxis);
         }
+        if (livePoints?.has(i)) normalized.data = livePoints.get(i)!;
         return normalized;
       });
     }
@@ -342,33 +429,76 @@ export class OptionsParser {
 
     if (Array.isArray(result.data)) {
       const turboThreshold = result.turboThreshold ?? 1000;
-      if (result.data.length > turboThreshold) {
-        const first = result.data[0];
-        if (first !== null && typeof first === 'object' && !Array.isArray(first)) {
-          console.warn(
-            `KatuCharts: series data length (${result.data.length}) exceeds turboThreshold (${turboThreshold}). ` +
-            'Use array format (numbers or [x,y] pairs) for better performance.'
-          );
-        }
-        /**
-         * The bulk path only knows the default array layouts, so series that map
-         * array positions differently (`keys`, boxplot, flowmap) stay per-point.
-         */
-        const customLayout = (result.keys?.length ?? 0) > 0 || result.type === 'boxplot' || result.type === 'flowmap';
-        if (!customLayout && (typeof first === 'number' || (Array.isArray(first) && typeof first[0] === 'number'))) {
-          result.data = OptionsParser.dropPlaceholderPoints(
-            this.normalizeDataBulk(result.data as (number | [number, number] | [number, number, number])[], result), result);
-          return this.applyDataSorting(result);
-        }
+      const first = result.data[0];
+      if (result.data.length > turboThreshold && first !== null && typeof first === 'object' && !Array.isArray(first)) {
+        console.warn(
+          `KatuCharts: series data length (${result.data.length}) exceeds turboThreshold (${turboThreshold}). ` +
+          'Use array format (numbers or [x,y] pairs) for better performance.'
+        );
       }
-      // Array.from (unlike map) also visits holes in a sparse array.
-      result.data = OptionsParser.dropPlaceholderPoints(
-        Array.from(result.data, (d, i) => this.normalizeDataPoint(d, i, result)), result);
+      result.data = this.normalizeData(result.data, result);
     } else if (result.data != null) {
       result.data = [];
     }
 
     return this.applyDataSorting(result);
+  }
+
+  private normalizeData(data: unknown[], series: SeriesOptions): PointOptions[] {
+    const first = data[0];
+    /**
+     * The bulk path only knows the default array layouts, so series that map
+     * array positions differently (`keys`, boxplot, flowmap) stay per-point.
+     */
+    const customLayout = (series.keys?.length ?? 0) > 0 || series.type === 'boxplot' || series.type === 'flowmap';
+    const bulk = data.length > (series.turboThreshold ?? 1000) && !customLayout
+      && (typeof first === 'number' || (Array.isArray(first) && typeof first[0] === 'number'));
+    const points = bulk
+      ? this.normalizeDataBulk(data as (number | [number, number] | [number, number, number])[], series)
+      // Array.from (unlike map) also visits holes in a sparse array.
+      : Array.from(data, (d, i) => this.normalizeDataPoint(d as PointOptions, i, series));
+    return OptionsParser.dropPlaceholderPoints(points, series);
+  }
+
+  /**
+   * Reads new data for a live series (`setData`) by the rules used for its
+   * initial `data`. Point objects that need no change are kept as they are, so
+   * the caller's references stay the chart's points.
+   */
+  readData(data: unknown, series: SeriesOptions): PointOptions[] {
+    if (!Array.isArray(data)) return [];
+    const sorted = !!series.dataSorting?.enabled;
+    const complete = (d: unknown): d is PointOptions => !sorted && OptionsParser.isCompletePoint(d, series);
+    if (data.length > 0 && data.every(complete)) return data.slice();
+    const points = this.normalizeData(data, series);
+    if (points.length === data.length) {
+      data.forEach((d, i) => { if (complete(d)) points[i] = d; });
+    }
+    return this.sortPoints(points, series);
+  }
+
+  /** Reads one point added after `points`: without an x of its own it continues from the last one. */
+  readNextPoint(point: unknown, points: PointOptions[], series: SeriesOptions): PointOptions {
+    if (!series.dataSorting?.enabled && OptionsParser.isCompletePoint(point, series)) return point;
+    const last = points[points.length - 1]?.x;
+    const pointStart = typeof last === 'number' ? last + (series.pointInterval ?? 1) : (series.pointStart ?? 0) + points.length * (series.pointInterval ?? 1);
+    return this.normalizeDataPoint(point as PointOptions, 0, { ...series, pointStart });
+  }
+
+  /** `points` in the order `dataSorting` asks for. */
+  sortPoints(points: PointOptions[], series: SeriesOptions): PointOptions[] {
+    if (!series.dataSorting?.enabled) return points;
+    return this.applyDataSorting({ ...series, data: points }).data as PointOptions[];
+  }
+
+  private static isCompletePoint(d: unknown, series: SeriesOptions): d is PointOptions {
+    if (d === null || typeof d !== 'object' || Array.isArray(d)) return false;
+    const point = d as PointOptions;
+    if (point.x === undefined ? !NO_AXES_TYPES.has(series.type as string) : typeof point.x === 'number' && !OptionsParser.isPlottable(point.x)) return false;
+    return OptionsParser.VALUE_KEYS.every(key => {
+      const v = (point as any)[key];
+      return v === undefined || v === null || typeof v === 'object' || OptionsParser.isPlottable(v);
+    });
   }
 
   /**
@@ -402,6 +532,11 @@ export class OptionsParser {
    * Series whose numeric-array shorthand maps onto low/high range fields.
    */
   private static readonly RANGE_TYPES = new Set(['arearange', 'areasplinerange', 'columnrange']);
+
+  /** How a cartesian series type is drawn when the chart is polar. */
+  private static readonly POLAR_SUB_TYPES: Record<string, 'line' | 'area' | 'column' | undefined> = {
+    line: 'line', spline: 'line', area: 'area', areaspline: 'area', column: 'column', bar: 'column',
+  };
 
   /**
    * Graph/flow series whose numeric-array shorthand maps onto from/to/value fields.
@@ -660,24 +795,29 @@ export class OptionsParser {
    * absorbs unlabeled trailing points. Blank (zero-width) labels are used so the
    * padding stays invisible rather than printing stray index numbers.
    */
-  private padCategoryAxesToData(xAxis: InternalAxisConfig[], series: InternalSeriesConfig[]): void {
-    for (const ax of xAxis) {
-      if (!Array.isArray(ax.categories) || ax.categories.length === 0) continue;
+  private padCategoryAxesToData(axes: InternalAxisConfig[], series: InternalSeriesConfig[], isX: boolean): void {
+    for (const ax of axes) {
+      const own = series.filter(s => ((isX ? s._xAxisIndex : s._yAxisIndex) ?? 0) === ax.index
+        && (isX || s._internalType === 'heatmap' || s._internalType === 'gantt'));
+      /** Heatmap cells carry indices, so a category axis without names is labelled by index. */
+      const unnamed = ax.type === 'category' && !ax.categories?.length && own.length > 0
+        && own.every(s => s._internalType === 'heatmap' && !(isX && s._processedData?.some(p => p?.name !== undefined)));
+      if (!unnamed && (!Array.isArray(ax.categories) || ax.categories.length === 0)) continue;
+      const names = ax.categories ?? [];
       let maxIdx = -1;
-      for (const s of series) {
-        if ((s._xAxisIndex ?? 0) !== ax.index) continue;
+      for (const s of own) {
         const data = s._processedData as PointOptions[] | undefined;
         if (!Array.isArray(data)) continue;
-        for (const p of data) {
-          const x = (p as { x?: number }).x;
-          if (typeof x === 'number' && x > maxIdx) maxIdx = x;
-        }
+        data.forEach((p, i) => {
+          const pos = isX ? p.x : s._internalType === 'gantt' ? ganttRow(p, i, names) : heatmapRow(p);
+          if (typeof pos === 'number' && pos > maxIdx) maxIdx = pos;
+        });
       }
       const needed = Math.min(maxIdx + 1, 10000);
-      if (needed > ax.categories.length) {
-        const padded = ax.categories.slice();
+      if (needed > names.length) {
+        const padded = names.slice();
         for (let i = padded.length; i < needed; i++) {
-          padded.push('​'.repeat(i - ax.categories.length + 1));
+          padded.push(unnamed ? String(i) : '\u200B'.repeat(i - names.length + 1));
         }
         ax.categories = padded;
       }
@@ -727,7 +867,8 @@ export class OptionsParser {
       } as InternalSeriesConfig;
     });
 
-    this.padCategoryAxesToData(xAxis, series);
+    this.padCategoryAxesToData(xAxis, series, true);
+    this.padCategoryAxesToData(yAxis, series, false);
 
     const expandedSeries = expandIndicatorSeries(series);
 
@@ -746,6 +887,7 @@ export class OptionsParser {
       xAxis,
       yAxis,
       colorAxis: (options.colorAxis as any[]) || [],
+      pane: options.pane,
       series: expandedSeries,
       tooltip: options.tooltip || {},
       legend: { ...(options.legend || {}), _backgroundColor: options.chart?.backgroundColor } as any,

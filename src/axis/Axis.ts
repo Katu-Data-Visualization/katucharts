@@ -3,7 +3,7 @@
  */
 
 import {
-  scaleLinear, scaleLog, scaleTime, scaleUtc, scaleBand, scalePoint, scaleSequential,
+  scaleLinear, scaleLog, scaleTime, scaleUtc, scaleBand, 
   type ScaleLinear, type ScaleLogarithmic, type ScaleTime, type ScaleBand,
 } from 'd3-scale';
 import {
@@ -12,10 +12,28 @@ import {
 import { Selection, select } from 'd3-selection';
 import 'd3-transition';
 import { timeFormat, utcFormat } from 'd3-time-format';
-import type { InternalAxisConfig, PlotArea, PlotBandOptions, PlotLineOptions } from '../types/options';
-import { siFormat, numberFormat, getUseUTC } from '../utils/format';
-import { stepValues } from '../utils/math';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, readableTextColor } from '../utils/chartText';
+import type { InternalAxisConfig, PlotArea } from '../types/options';
+import { siFormat, numberFormat, getUseUTC, templateFormat, stripHtmlTags } from '../utils/format';
+import { arrayMax, arrayMin, decimalPlaces, multiplesOf } from '../utils/math';
+import { timeTicksByInterval } from './timeTicks';
+import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, measureTextWidth, parseFontSizePx, readableTextColor } from '../utils/chartText';
+import { resolveDashArray } from '../utils/dash';
+
+/** Length of the tick marks d3-axis draws, and its gap to the labels. */
+const D3_TICK_SIZE = 6;
+const D3_TICK_PADDING = 3;
+
+/** Smallest distance between a vertical axis line and its title. */
+const TITLE_DISTANCE = 45;
+
+/** Smallest value a logarithmic scale is asked to show. */
+const LOG_FLOOR = 1e-300;
+
+/**
+ * Room for labels is reserved from canvas text widths, which differ by a pixel or
+ * so from the drawn ones for pairs such as "We". Less than the 4px edge gap.
+ */
+const LABEL_WIDTH_TOLERANCE = 3;
 
 export type AnyScale = ScaleLinear<number, number> | ScaleLogarithmic<number, number>
   | ScaleTime<number, number> | ScaleBand<number>;
@@ -24,7 +42,7 @@ export interface AxisInstance {
   config: InternalAxisConfig;
   scale: AnyScale;
   render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void;
-  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number } | string[]): void;
+  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number; exact?: boolean; pointPadding?: number } | string[]): void;
   animateAxis(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea, duration: number): void;
   getPixelForValue(value: any): number;
   getValueForPixel(pixel: number): any;
@@ -36,6 +54,8 @@ export interface AxisInstance {
   userMax?: number | null;
   dataMin?: number;
   dataMax?: number;
+  /** X distance one bar occupies, when bar-like series use this axis. */
+  pointRange?: number;
   hasUserExtremes(): boolean;
   /** Applies the user range exactly (no padding) after the data domain is set. */
   applyUserExtremes(min: number, max: number): void;
@@ -45,6 +65,24 @@ export interface AxisInstance {
   toValue(pixel: number): number;
   /** Clears a pending `afterSetExtremes` and fires it. */
   flushAfterSetExtremes(): void;
+  /** Tick values shared by the labels, the tick marks and the grid lines. */
+  readonly ticks: any[];
+  /** Distance from the plot edge to the axis line, when other axes share its side. */
+  sideOffset: number;
+  /** The axis has nothing to show (`showEmpty: false`, or a chart without axes). */
+  hidden: boolean;
+  /** Called after the ticks are drawn, on full and animated redraws. */
+  onTicksRendered?: (axisGroup: Selection<SVGGElement, unknown, null, undefined>) => void;
+  /** Resolves `ticks` (and the domain rounding they imply) for the given plot area. */
+  prepareTicks(plotArea: PlotArea): void;
+  /** Everything `render` draws from, to tell whether drawing again would change anything. */
+  drawInputs(): unknown[];
+  /** Whether the axis line is vertical (left or right of the plot). */
+  isVertical(): boolean;
+  /** Vertical band of the plot this axis covers. */
+  getPaneBand(): { top: number; height: number };
+  /** Horizontal room a vertical axis needs outside its line; category labels are capped at `maxCategoryWidth`. */
+  measureSideSpace(maxCategoryWidth: number): number;
 }
 
 export interface AxisExtremes {
@@ -54,6 +92,56 @@ export interface AxisExtremes {
   dataMax?: number;
   userMin?: number | null;
   userMax?: number | null;
+}
+
+/**
+ * Computes "nice" round tick values for clean axis labels:
+ * picks intervals from the sequence 1, 2, 2.5, 5 scaled by powers of 10,
+ * choosing the smallest interval that produces at most `maxTicks` ticks.
+ */
+export function niceTicks(min: number, max: number, maxTicks: number, allowDecimals = true): number[] {
+  const range = max - min;
+  if (!(range > 0)) return [min];
+  return multiplesOf(niceInterval(range, maxTicks, allowDecimals), min, max);
+}
+
+function niceInterval(range: number, maxTicks: number, allowDecimals: boolean): number {
+  const rawInterval = range / maxTicks;
+  if (!allowDecimals && rawInterval < 1) return 1;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawInterval)));
+  const residual = rawInterval / magnitude;
+  const allowQuarter = allowDecimals || magnitude >= 10;
+
+  let multiple: number;
+  if (residual <= Math.SQRT2) multiple = 1;
+  else if (residual <= Math.sqrt(allowQuarter ? 2 * 2.5 : 2 * 5)) multiple = 2;
+  else if (allowQuarter && residual <= Math.sqrt(2.5 * 5)) multiple = 2.5;
+  else if (residual <= Math.sqrt(5 * 10)) multiple = 5;
+  else multiple = 10;
+
+  return parseFloat((multiple * magnitude).toPrecision(12));
+}
+
+/** Number of ticks a linear axis of this length aims for. */
+export function idealTickCount(axisLength: number, tickPixelInterval = 72): number {
+  return Math.min(20, Math.max(2, Math.round(axisLength / tickPixelInterval)));
+}
+
+/** Default label of a linear tick, given the ticks drawn with it. */
+export function formatLinearTick(value: number, tickValues: number[] | null | undefined): string {
+  if (tickValues && tickValues.length >= 2) {
+    const rawInterval = Math.abs(tickValues[1] - tickValues[0]);
+    const interval = parseFloat(rawInterval.toPrecision(6));
+    if (interval < 1000) {
+      const decimals = decimalPlaces(interval);
+      const formatted = numberFormat(value, decimals);
+      if (decimals === 0) return formatted;
+      return formatted.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    }
+    return siFormat(value);
+  }
+
+  return Math.abs(value) < 1e6 ? numberFormat(value) : siFormat(value);
 }
 
 export function createAxis(config: InternalAxisConfig, plotArea: PlotArea): AxisInstance {
@@ -79,6 +167,13 @@ class BaseAxis {
   userMax?: number | null;
   dataMin?: number;
   dataMax?: number;
+  ticks: any[] = [];
+  sideOffset = 0;
+  hidden = false;
+  onTicksRendered?: (axisGroup: Selection<SVGGElement, unknown, null, undefined>) => void;
+  /** Room left for category labels beside the plot, set when the side space is measured. */
+  private categoryLabelWidth = Infinity;
+  pointRange?: number;
   private pendingAfterSetExtremes: Record<string, any> | null = null;
 
   constructor(config: InternalAxisConfig, plotArea: PlotArea) {
@@ -189,7 +284,7 @@ class BaseAxis {
    * (pixels or '%' of plot height). Enables stacked stock panes (e.g. price on
    * top, RSI/MACD below). Defaults to the full plot height.
    */
-  protected getPaneBand(): { top: number; height: number } {
+  getPaneBand(): { top: number; height: number } {
     const full = this.plotArea.height;
     const toPx = (v: number | string | undefined): number | null => {
       if (v == null) return null;
@@ -223,13 +318,149 @@ class BaseAxis {
    * opposite axis would draw inward, into the plot area.
    */
   protected getTransform(plotArea: PlotArea): string {
-    const inv = this.config._inverted;
-    if (this.config.isX) {
-      if (inv) return this.config.opposite ? `translate(${plotArea.width},0)` : '';
-      return this.config.opposite ? '' : `translate(0,${plotArea.height})`;
+    const { opposite } = this.config;
+    const offset = this.sideOffset;
+    if (this.isVertical()) {
+      const x = opposite ? plotArea.width + offset : -offset;
+      return x ? `translate(${x},0)` : '';
     }
-    if (inv) return this.config.opposite ? '' : `translate(0,${plotArea.height})`;
-    return this.config.opposite ? `translate(${plotArea.width},0)` : '';
+    const y = opposite ? -offset : plotArea.height + offset;
+    return y ? `translate(0,${y})` : '';
+  }
+
+  isVertical(): boolean {
+    return this.config.isX ? !!this.config._inverted : !this.config._inverted;
+  }
+
+  /** Raw value of a tick, as passed to `labels.formatter` and `labels.format`. */
+  protected tickValue(tick: any): any {
+    return tick instanceof Date ? tick.getTime() : tick;
+  }
+
+  protected defaultTickLabel(tick: any): string {
+    return siFormat(tick as number);
+  }
+
+  /** Text of a tick label: `labels.formatter`, then `labels.format`, then the default of the axis type. */
+  protected tickLabel(tick: any): string {
+    const labels = this.config.labels;
+    if (!labels?.formatter && !labels?.format) return this.defaultTickLabel(tick);
+    const value = this.tickValue(tick);
+    if (labels.formatter) {
+      return labels.formatter.call({ value, axis: this, chart: this.chart } as any);
+    }
+    /** A plain {value} shows the default label; {value:spec} formats the raw value. */
+    const template = labels.format!.replace(/<br\s*\/?>/gi, ' ').replace(/\{value\}/g, '{text}');
+    return templateFormat(stripHtmlTags(template), {
+      value, text: this.defaultTickLabel(tick), axis: this, chart: this.chart,
+    });
+  }
+
+  measureSideSpace(maxCategoryWidth: number): number {
+    const cfg = this.config;
+    if (cfg.visible === false || this.hidden) return 0;
+    const labelsEnabled = cfg.labels?.enabled !== false;
+    const tickLength = (cfg.tickPosition || 'outside') === 'outside' && (cfg.tickWidth ?? 1) > 0
+      ? (cfg.tickLength ?? 10) : 0;
+    let space = tickLength === 10 ? D3_TICK_SIZE : tickLength;
+
+    if (labelsEnabled && this.ticks.length > 0) {
+      const style = cfg.labels?.style || {};
+      const fontPx = parseFontSizePx(style.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
+      let widest = 0;
+      for (const tick of this.ticks) {
+        const text = String(this.tickLabel(tick) ?? '');
+        if (text) widest = Math.max(widest, measureTextWidth(text, fontPx, String(style.fontWeight ?? 'normal'), (style.fontFamily as string) || AXIS_FONT_FAMILY));
+      }
+      if (this.hasCategoryLabels()) {
+        widest = Math.min(widest, maxCategoryWidth) + 1;
+        this.categoryLabelWidth = widest;
+        space = Math.max(space, (cfg.tickLength ?? 10) + 4 + widest);
+      } else {
+        const angle = (cfg.labels?.rotation ?? 0) * (Math.PI / 180);
+        const drop = Math.abs(widest * Math.cos(angle)) + Math.abs(fontPx * Math.sin(angle));
+        const shift = cfg.labels?.x ?? 0;
+        space = Math.max(space, D3_TICK_SIZE + D3_TICK_PADDING + drop + (cfg.opposite ? shift : -shift));
+      }
+    }
+
+    const between = cfg.opposite ? 0 : ((cfg as any)._sideLabelWidth ?? 0);
+    if (cfg.title?.text) {
+      const margin = cfg.title.margin ?? 0;
+      const offset = cfg.title.offset ?? 0;
+      const titlePx = parseFontSizePx(cfg.title.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
+      const minimum = TITLE_DISTANCE + (cfg.opposite ? offset : -offset);
+      space = (labelsEnabled ? Math.max(minimum, space + 10 + margin + offset) + between : Math.max(minimum, between + 10 + margin)) + titlePx;
+    } else {
+      space += between;
+    }
+    return Math.ceil(space) + 2;
+  }
+
+  drawInputs(): unknown[] {
+    if (this.hidden) return [true];
+    const { scale } = this as any;
+    return [
+      false, this.config, scale.domain().map(Number), scale.range().slice(), this.sideOffset, this.categoryLabelWidth,
+      this.ticks.map(tick => [Number(tick), this.tickLabel(tick)]),
+    ];
+  }
+
+  /** Category labels are ellipsised to the room they get, so they never need more than a share of the chart. */
+  protected hasCategoryLabels(): boolean {
+    return false;
+  }
+
+  prepareTicks(plotArea: PlotArea): void {
+    this.plotArea = plotArea;
+    (this as any).scale.range(this.getRange());
+    this.ticks = this.computeTicks();
+  }
+
+  protected computeTicks(): any[] {
+    return [];
+  }
+
+  /** Pixel of an axis value for plot lines and bands, which may lie outside the domain. */
+  protected plotPixel(value: any): number {
+    return (this as any).getPixelForValue(value);
+  }
+
+  /** The single drawing path: labels, tick marks and grid lines all come from `ticks`. */
+  render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void {
+    if (this.hidden) return;
+    const [r0, r1] = this.getRange();
+    if (isNaN(r0) || isNaN(r1)) return;
+    this.prepareTicks(plotArea);
+
+    const parent = group.node() as SVGGElement;
+    const firstOwn = parent.childNodes.length;
+    const scale = (this as any).scale;
+    const axisGen = this.createD3Axis(scale)
+      .tickValues(this.ticks)
+      .tickFormat((d: any) => this.tickLabel(d));
+
+    const axisGroup = group.append('g')
+      .attr('class', `katucharts-axis katucharts-axis-${this.config.isX ? 'x' : 'y'} katucharts-axis-labels`)
+      .attr('data-axis-index', this.config.index ?? 0)
+      .attr('transform', this.getTransform(plotArea) || null);
+
+    this.renderGridLines(group, scale, plotArea, this.ticks);
+    this.renderPlotBands(group, plotArea);
+    this.renderPlotLines(group, plotArea);
+
+    axisGroup.call(axisGen as any);
+    this.applyAxisStyles(axisGroup, plotArea);
+    this.renderTitle(axisGroup, plotArea);
+    this.onTicksRendered?.(axisGroup);
+
+    for (let i = firstOwn; i < parent.childNodes.length; i++) {
+      (parent.childNodes[i] as Element).setAttribute('data-axis', this.ownerKey());
+    }
+  }
+
+  private ownerKey(): string {
+    return `${this.config.isX ? 'x' : 'y'}${this.config.index ?? 0}`;
   }
 
   protected applyAxisStyles(
@@ -246,9 +477,10 @@ class BaseAxis {
       .attr('stroke-width', cfg.tickWidth ?? 1);
 
     if (tickLen !== 10 || tickPos === 'inside') {
+      const vertical = this.isVertical();
       axisGroup.selectAll('.tick line').each(function() {
         const el = select(this);
-        if (cfg.isX) {
+        if (!vertical) {
           const sign = cfg.opposite ? -1 : 1;
           if (tickPos === 'inside') {
             el.attr('y1', 0).attr('y2', -sign * tickLen);
@@ -339,17 +571,17 @@ class BaseAxis {
     } else if ((cfg.isX ? !cfg._inverted : !!cfg._inverted) && cfg.labels?.autoRotation) {
       this.applyAutoRotation(axisGroup, cfg.labels.autoRotation, plotArea);
     } else if (
-      (cfg.isX ? !!cfg._inverted : !cfg._inverted) && !cfg.opposite &&
-      Array.isArray(cfg.categories) && cfg.categories.length > 0
+      this.isVertical() && this.hasCategoryLabels()
     ) {
       /**
-       * Category labels sitting to the LEFT of the plot (the category axis of an inverted bar chart, or
-       * a left category y-axis). The layout caps this margin at ~30% of the chart width, so an over-long
+       * Category labels sitting beside the plot (the category axis of an inverted bar chart, or
+       * a category y-axis). The layout caps this margin at ~30% of the chart width, so an over-long
        * label must be truncated to fit — otherwise it would spill into the plot. Numeric value axes are
        * excluded (they self-size to short numbers). Full text stays available on hover via a <title>.
        */
       const tickLen = cfg.tickLength ?? 10;
-      this.truncateLabels(axisGroup, plotArea.x - tickLen - 4);
+      const room = cfg.opposite ? Infinity : plotArea.x - this.sideOffset - tickLen - 4;
+      this.truncateLabels(axisGroup, Math.min(room, this.categoryLabelWidth));
     }
   }
 
@@ -376,7 +608,7 @@ class BaseAxis {
     const full = node.textContent || '';
     if (!full) return;
     const fullWidth = node.getComputedTextLength();
-    if (fullWidth <= maxWidth) return;
+    if (fullWidth <= maxWidth + LABEL_WIDTH_TOLERANCE) return;
     let len = Math.max(1, Math.min(full.length, Math.ceil((full.length * maxWidth) / fullWidth)));
     node.textContent = full.slice(0, len).replace(/\s+$/, '') + '…';
     while (len > 1 && node.getComputedTextLength() > maxWidth) {
@@ -517,14 +749,13 @@ class BaseAxis {
     group: Selection<SVGGElement, unknown, null, undefined>,
     scale: any,
     plotArea: PlotArea,
-    explicitTicks?: number[]
+    ticks: any[]
   ): void {
     if (this.config.visible === false) return;
 
     const gridWidth = this.config.gridLineWidth;
     if (!gridWidth || gridWidth <= 0) return;
 
-    const ticks = explicitTicks || (scale.ticks ? scale.ticks() : scale.domain());
     const gridGroup = group.append('g').attr('class', 'katucharts-grid');
 
     if (this.config.alternateGridColor) {
@@ -541,14 +772,14 @@ class BaseAxis {
           .attr('y1', 0).attr('y2', plotArea.height)
           .attr('stroke', this.config.gridLineColor || '#e6e6e6')
           .attr('stroke-width', gridWidth)
-          .attr('stroke-dasharray', this.getDashArray(this.config.gridLineDashStyle));
+          .attr('stroke-dasharray', resolveDashArray(this.config.gridLineDashStyle));
       } else {
         gridGroup.append('line')
           .attr('x1', 0).attr('x2', plotArea.width)
           .attr('y1', pos).attr('y2', pos)
           .attr('stroke', this.config.gridLineColor || '#e6e6e6')
           .attr('stroke-width', gridWidth)
-          .attr('stroke-dasharray', this.getDashArray(this.config.gridLineDashStyle));
+          .attr('stroke-dasharray', resolveDashArray(this.config.gridLineDashStyle));
       }
     }
 
@@ -594,12 +825,12 @@ class BaseAxis {
     if (typeof minorInterval !== 'number' || majorTicks.length < 2) return;
 
     const domain = scale.domain ? scale.domain() : [0, 1];
-    const start = typeof domain[0] === 'number' ? domain[0] : 0;
-    const end = typeof domain[domain.length - 1] === 'number' ? domain[domain.length - 1] : 1;
+    const start = +domain[0];
+    const end = +domain[domain.length - 1];
     const majorSet = new Set(majorTicks.map((t: any) => Number(t)));
 
     const vertical = this.config.isX ? !this.config._inverted : !!this.config._inverted;
-    for (const v of stepValues(start, end, minorInterval)) {
+    for (const v of multiplesOf(minorInterval, start, end)) {
       if (majorSet.has(v)) continue;
       const pos = scale(v);
       if (vertical) {
@@ -622,7 +853,6 @@ class BaseAxis {
 
   protected renderPlotBands(
     group: Selection<SVGGElement, unknown, null, undefined>,
-    scale: any,
     plotArea: PlotArea
   ): void {
     if (!this.config.plotBands?.length) return;
@@ -631,8 +861,8 @@ class BaseAxis {
       const vertical = this.config.isX ? !this.config._inverted : !!this.config._inverted;
       /** Clip the band to the plot, so a zoomed-in axis doesn't paint it over the margins. */
       const length = vertical ? plotArea.width : plotArea.height;
-      const rawFrom = scale(band.from ?? 0);
-      const rawTo = scale(band.to ?? 0);
+      const rawFrom = this.plotPixel(band.from ?? 0);
+      const rawTo = this.plotPixel(band.to ?? 0);
       if (!isFinite(rawFrom) || !isFinite(rawTo)) continue;
       if (Math.max(rawFrom, rawTo) < 0 || Math.min(rawFrom, rawTo) > length) continue;
       const from = Math.min(Math.max(rawFrom, 0), length);
@@ -699,13 +929,12 @@ class BaseAxis {
 
   protected renderPlotLines(
     group: Selection<SVGGElement, unknown, null, undefined>,
-    scale: any,
     plotArea: PlotArea
   ): void {
     if (!this.config.plotLines?.length) return;
 
     for (const pl of this.config.plotLines) {
-      const pos = scale(pl.value ?? 0);
+      const pos = this.plotPixel(pl.value ?? 0);
 
       const vertical = this.config.isX ? !this.config._inverted : !!this.config._inverted;
       /** A line whose value is outside the (possibly zoomed) axis range is not drawn. */
@@ -718,7 +947,7 @@ class BaseAxis {
           .attr('y1', 0).attr('y2', plotArea.height)
           .attr('stroke', pl.color || '#999')
           .attr('stroke-width', pl.width || 1)
-          .attr('stroke-dasharray', this.getDashArray(pl.dashStyle))
+          .attr('stroke-dasharray', resolveDashArray(pl.dashStyle))
           .attr('class', `katucharts-plot-line${pl.className ? ' ' + pl.className : ''}`);
       } else {
         lineEl = group.append('line')
@@ -726,7 +955,7 @@ class BaseAxis {
           .attr('y1', pos).attr('y2', pos)
           .attr('stroke', pl.color || '#999')
           .attr('stroke-width', pl.width || 1)
-          .attr('stroke-dasharray', this.getDashArray(pl.dashStyle))
+          .attr('stroke-dasharray', resolveDashArray(pl.dashStyle))
           .attr('class', `katucharts-plot-line${pl.className ? ' ' + pl.className : ''}`);
       }
 
@@ -745,11 +974,11 @@ class BaseAxis {
 
       if (pl.label?.text) {
         const lbl = pl.label;
-        const align = lbl.align || (this.config.isX ? 'left' : 'right');
-        const vAlign = lbl.verticalAlign || (this.config.isX ? 'top' : 'middle');
+        const align = lbl.align || (vertical ? 'left' : 'right');
+        const vAlign = lbl.verticalAlign || (vertical ? 'top' : 'middle');
         let lx: number, ly: number;
 
-        if (this.config.isX) {
+        if (vertical) {
           lx = pos + (lbl.x ?? 4);
           ly = vAlign === 'top' ? (lbl.y ?? 12) : vAlign === 'bottom' ? plotArea.height + (lbl.y ?? -4) : plotArea.height / 2 + (lbl.y ?? 0);
         } else {
@@ -853,7 +1082,7 @@ class BaseAxis {
       }
     } else {
       const labelsEnabled = this.config.labels?.enabled !== false;
-      let x = (this.config.opposite ? plotArea.width + 45 : -45) + offset;
+      let x = (this.config.opposite ? TITLE_DISTANCE : -TITLE_DISTANCE) + offset;
 
       if (labelsEnabled) {
         try {
@@ -867,9 +1096,15 @@ class BaseAxis {
         } catch {}
       }
 
+      /** Text a series draws between the axis and its title (study names of a forest plot). */
+      const sideLabelWidth = (this.config as any)._sideLabelWidth ?? 0;
+      if (sideLabelWidth > 0 && !this.config.opposite) {
+        x = labelsEnabled ? x - sideLabelWidth : -(sideLabelWidth + 10 + margin) + offset;
+      }
+
       const band = this.getPaneBand();
       const yPos = band.top + band.height / 2;
-      const rot = rotation ?? -90;
+      const rot = rotation ?? (this.config.opposite ? 90 : -90);
 
       group.append('text')
         .attr('class', 'katucharts-axis-title')
@@ -883,104 +1118,30 @@ class BaseAxis {
     }
   }
 
+  /**
+   * Redraws the axis in place after a legend toggle or `update()`. Everything
+   * this axis drew is replaced synchronously (a transition would re-set each
+   * label to its full text on start, undoing the rotation and truncation).
+   */
   animateAxis(
     group: Selection<SVGGElement, unknown, null, undefined>,
     plotArea: PlotArea,
-    duration: number
+    _duration: number
   ): void {
-    this.plotArea = plotArea;
-    const scale = (this as any).scale;
-    if (!scale) return;
+    /** Plot line labels may have been raised above the series, out of the axis group. */
+    const parent = (group.node() as SVGGElement).parentNode as SVGGElement | null;
+    const owned = `[data-axis="${this.ownerKey()}"]`;
+    const raised = parent ? select(parent).selectChildren<SVGElement, unknown>(owned) : null;
+    const hadRaised = !!raised && !raised.empty();
+    raised?.remove();
+    group.selectChildren(owned).remove();
 
-    scale.range(this.getRange() as any);
-    this.applyAxisBreaks(scale);
-    const axisGen = this.createD3Axis(scale);
+    this.render(group, plotArea);
 
-    if (this.config.tickPositions) {
-      axisGen.tickValues(this.config.tickPositions);
-    } else if (this.config.tickInterval) {
-      const domain = scale.domain();
-      // Time scales report their domain as Dates: step in milliseconds, hand back Dates.
-      const isTime = domain[0] instanceof Date;
-      const ticks = stepValues(+domain[0], +domain[1], this.config.tickInterval);
-      axisGen.tickValues(isTime ? ticks.map(t => new Date(t)) : ticks);
-    } else if (scale.domain && typeof scale.ticks === 'function') {
-      const inv = this.config._inverted;
-      const axisLength = this.config.isX
-        ? (inv ? plotArea.height : plotArea.width)
-        : (inv ? plotArea.width : plotArea.height);
-      const rendersHoriz = this.config.isX ? !inv : !!inv;
-      const tickPixelInterval = this.config.tickPixelInterval ?? 72;
-      const idealTickCount = Math.min(20, Math.max(2, Math.round(axisLength / tickPixelInterval)));
-      const domain = scale.domain();
-      if ((this as any).computeNiceTicks) {
-        const tickValues = (this as any).computeNiceTicks(domain[0], domain[1], idealTickCount);
-        axisGen.tickValues(tickValues);
-      } else if ((this as any).computeLogTicks) {
-        const tickValues = (this as any).computeLogTicks(domain, plotArea);
-        axisGen.tickValues(tickValues);
-      }
+    if (hadRaised) {
+      group.selectChildren<SVGElement, unknown>(`.katucharts-plot-line-label${owned}`)
+        .each(function() { parent!.appendChild(this); });
     }
-
-    this.applyTickFormat(axisGen);
-
-    const className = `katucharts-axis-${this.config.isX ? 'x' : 'y'}`;
-    const existing = group.select<SVGGElement>(`.${className}`);
-
-    if (!existing.empty()) {
-      /**
-       * Apply the axis synchronously (rather than through a transition) so the tick
-       * labels get their final text immediately and can be re-decorated — a
-       * transition re-sets each label to its full formatted text on start, which
-       * would undo the rotation/truncation and let long category labels spill past
-       * the chart edge after a legend toggle. Gridlines already redraw in place, so
-       * snapping the ticks keeps them consistent.
-       */
-      existing.call(axisGen as any);
-      this.decorateAxisLabels(existing, plotArea);
-      this.animateGridLines(group, scale, plotArea, duration);
-    }
-  }
-
-  /**
-   * Tick label formatting applied during an animated redraw. Kept separate from
-   * `render()` so a subclass that maps tick values to custom labels (category
-   * names, dates) reproduces that mapping on a legend toggle / `update()` instead
-   * of falling back to the numeric default. Subclasses overriding `render()`'s
-   * tick format must override this too, or animated redraws lose those labels.
-   */
-  protected applyTickFormat(axisGen: D3Axis<any>): void {
-    if (this.config.labels?.formatter) {
-      const formatter = this.config.labels.formatter;
-      axisGen.tickFormat((d: any) => formatter.call({ value: d, axis: this }));
-    } else if ((this as any).linearTickFormat) {
-      axisGen.tickFormat((d: any) => (this as any).linearTickFormat(d as number, axisGen));
-    } else {
-      axisGen.tickFormat((d: any) => siFormat(d as number));
-    }
-  }
-
-  protected animateGridLines(
-    group: Selection<SVGGElement, unknown, null, undefined>,
-    scale: any,
-    plotArea: PlotArea,
-    duration: number
-  ): void {
-    const gridWidth = this.config.gridLineWidth;
-    if (!gridWidth || gridWidth <= 0) return;
-
-    group.selectAll('.katucharts-grid').remove();
-    this.renderGridLines(group, scale, plotArea);
-  }
-
-  protected getDashArray(style?: string): string {
-    const map: Record<string, string> = {
-      'Solid': 'none', 'ShortDash': '6,2', 'ShortDot': '2,2',
-      'ShortDashDot': '6,2,2,2', 'Dot': '2,6', 'Dash': '8,6',
-      'LongDash': '16,6', 'DashDot': '8,6,2,6', 'LongDashDot': '16,6,2,6',
-      'LongDashDotDot': '16,6,2,6,2,6',
-    };
-    return map[style || 'Solid'] || 'none';
   }
 
   destroy(): void {}
@@ -988,13 +1149,19 @@ class BaseAxis {
 
 export class LinearAxis extends BaseAxis implements AxisInstance {
   scale: ScaleLinear<number, number>;
+  /** Domain before it is rounded to ticks, so rounding never compounds over redraws. */
+  private baseDomain: [number, number] = [0, 1];
+  /** Data range without padding, which `tickPositions` have to cover. */
+  private dataRange: [number, number] = [0, 1];
+  private fixedMin = false;
+  private fixedMax = false;
 
   constructor(config: InternalAxisConfig, plotArea: PlotArea) {
     super(config, plotArea);
     this.scale = scaleLinear().range(this.getRange()).domain([0, 1]);
   }
 
-  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number }): void {
+  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number; exact?: boolean; pointPadding?: number }): void {
     let { min, max } = data;
     const explicitMin = this.config.min !== undefined && this.config.min !== null;
     const explicitMax = this.config.max !== undefined && this.config.max !== null;
@@ -1006,16 +1173,18 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
     if (this.config.floor !== undefined) min = Math.max(min, this.config.floor);
     if (this.config.ceiling !== undefined) max = Math.min(max, this.config.ceiling);
 
-    const padding = this.config.isX
-      ? (this.config.maxPadding || 0.01)
-      : (this.config.maxPadding || 0.05);
+    const padding = data.exact ? 0 : this.config.maxPadding ?? (this.config.isX ? 0.01 : 0.05);
     const range = max - min || 1;
     const originalMin = min;
-    const minPadTotal = (this.config.minPadding ?? padding) + (data.extraMinPadding ?? 0);
+    const extraMin = range * (data.extraMinPadding ?? 0);
+    const extraMax = range * (data.extraMaxPadding ?? 0);
+    const pointPadding = data.pointPadding ?? 0;
+    this.dataRange = [min - extraMin - pointPadding, max + extraMax + pointPadding];
+    const minPadTotal = (data.exact ? 0 : this.config.minPadding ?? padding) + (data.extraMinPadding ?? 0);
     const maxPadTotal = padding + (data.extraMaxPadding ?? 0);
-    if (!explicitMin) min -= range * minPadTotal;
-    if (!explicitMax) max += range * maxPadTotal;
-    const allowNegative = (data.extraMinPadding ?? 0) > 0;
+    if (!explicitMin) min -= range * minPadTotal + pointPadding;
+    if (!explicitMax) max += range * maxPadTotal + pointPadding;
+    const allowNegative = (data.extraMinPadding ?? 0) > 0 || pointPadding > 0;
     if (originalMin >= 0 && min < 0 && !allowNegative) min = 0;
 
     if (this.config.floor !== undefined) min = Math.max(min, this.config.floor);
@@ -1037,137 +1206,78 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
     }
 
     this.scale.domain([min, max]).range(this.getRange());
+    this.fixedMin = explicitMin || !!data.exact;
+    this.fixedMax = explicitMax || !!data.exact;
 
-    const hasBothExplicit = explicitMin && explicitMax;
-    if (!hasBothExplicit) {
+    const ownTicks = !!this.config.tickPositions || !!this.config.tickInterval;
+    if (!ownTicks && !(this.fixedMin && this.fixedMax)) {
       const shouldNice = this.config.startOnTick || this.config.endOnTick
         || (!this.config.isX && this.config.startOnTick !== false && this.config.endOnTick !== false);
       if (shouldNice) {
         this.scale.nice();
-        if (explicitMin || explicitMax) {
-          const [niceMin, niceMax] = this.scale.domain();
-          this.scale.domain([
-            explicitMin ? (this.config.min as number) : niceMin,
-            explicitMax ? (this.config.max as number) : niceMax,
-          ]);
-        }
+        const [niceMin, niceMax] = this.scale.domain();
+        this.scale.domain([this.fixedMin ? min : niceMin, this.fixedMax ? max : niceMax]);
       }
     }
+    this.baseDomain = this.scale.domain() as [number, number];
   }
 
-  render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void {
-    this.plotArea = plotArea;
-    this.scale.range(this.getRange());
+  applyUserExtremes(min: number, max: number): void {
+    super.applyUserExtremes(min, max);
+    this.baseDomain = this.scale.domain() as [number, number];
+  }
+
+  prepareTicks(plotArea: PlotArea): void {
+    super.prepareTicks(plotArea);
     this.applyAxisBreaks(this.scale);
-
-    const axisGen = this.createD3Axis(this.scale);
-
-    if (this.config.tickPositions) {
-      axisGen.tickValues(this.config.tickPositions);
-    } else if (this.config.tickInterval) {
-      const domain = this.scale.domain();
-      axisGen.tickValues(stepValues(domain[0], domain[1], this.config.tickInterval));
-    } else if (this.config.tickAmount) {
-      axisGen.ticks(this.config.tickAmount);
-    } else {
-      const inv = this.config._inverted;
-      const axisLength = this.config.isX
-        ? (inv ? plotArea.height : plotArea.width)
-        : (inv ? plotArea.width : plotArea.height);
-      const rendersHoriz = this.config.isX ? !inv : !!inv;
-      const tickPixelInterval = this.config.tickPixelInterval ?? 72;
-      const idealTickCount = Math.min(20, Math.max(2, Math.round(axisLength / tickPixelInterval)));
-      const domain = this.scale.domain();
-      const tickValues = this.computeNiceTicks(domain[0], domain[1], idealTickCount);
-
-      const hasExplicitMax = this.config.max !== undefined && this.config.max !== null;
-      const hasExplicitMin = this.config.min !== undefined && this.config.min !== null;
-      const endOnTick = !this.config.isX && this.config.endOnTick !== false;
-      if (tickValues.length > 0 && endOnTick && !hasExplicitMax) {
-        const interval = tickValues.length > 1 ? tickValues[1] - tickValues[0] : (tickValues[0] || 1);
-        let lastTick = tickValues[tickValues.length - 1];
-        if (lastTick < domain[1]) {
-          tickValues.push(lastTick + interval);
-          lastTick = tickValues[tickValues.length - 1];
-        }
-        let firstTick = tickValues[0];
-        if (firstTick > domain[0]) {
-          tickValues.unshift(firstTick - interval);
-          firstTick = tickValues[0];
-        }
-        const newMax = hasExplicitMax ? domain[1] : Math.max(domain[1], lastTick);
-        const newMin = hasExplicitMin ? domain[0] : Math.min(domain[0], firstTick);
-        this.scale.domain([newMin, newMax]);
-      }
-
-      axisGen.tickValues(tickValues);
-    }
-
-    if (this.config.labels?.formatter) {
-      const formatter = this.config.labels.formatter;
-      axisGen.tickFormat((d: any) => formatter.call({ value: d, axis: this }));
-    } else {
-      axisGen.tickFormat((d: any) => this.linearTickFormat(d as number, axisGen));
-    }
-
-    const axisGroup = group.append('g')
-      .attr('class', `katucharts-axis katucharts-axis-${this.config.isX ? 'x' : 'y'} katucharts-axis-labels`)
-      .attr('transform', this.getTransform(plotArea));
-
-    this.renderGridLines(group, this.scale, plotArea);
-    this.renderPlotBands(group, this.scale, plotArea);
-    this.renderPlotLines(group, this.scale, plotArea);
-
-    axisGroup.call(axisGen as any);
-    this.applyAxisStyles(axisGroup, plotArea);
-    this.renderTitle(axisGroup, plotArea);
-    this.renderStackLabels(group, this.scale, plotArea);
   }
 
-  private renderStackLabels(
-    group: Selection<SVGGElement, unknown, null, undefined>,
-    scale: any,
-    plotArea: PlotArea
-  ): void {
-    if (!this.config.stackLabels?.enabled || this.config.isX) return;
-  }
+  protected computeTicks(): number[] {
+    const { tickPositions, tickInterval, tickAmount, isX } = this.config;
+    let [min, max] = this.baseDomain;
+    const freeMin = !this.fixedMin && this.userMin == null;
+    const freeMax = !this.fixedMax && this.userMax == null;
+    const commit = () => { this.scale.domain([min, max]); };
 
-  /**
-   * Computes "nice" round tick values for clean axis labels:
-   * picks intervals from the sequence 1, 2, 2.5, 5 scaled by powers of 10,
-   * choosing the smallest interval that produces at most `maxTicks` ticks.
-   */
-  private computeNiceTicks(min: number, max: number, maxTicks: number): number[] {
-    const range = max - min;
-    if (range <= 0) return [min];
-
-    const rawInterval = range / maxTicks;
-    const magnitude = Math.pow(10, Math.floor(Math.log10(rawInterval)));
-    const residual = rawInterval / magnitude;
-
-    let niceInterval: number;
-    if (residual <= Math.SQRT2) niceInterval = magnitude;
-    else if (residual <= Math.sqrt(2 * 2.5)) niceInterval = 2 * magnitude;
-    else if (residual <= Math.sqrt(2.5 * 5)) niceInterval = 2.5 * magnitude;
-    else if (residual <= Math.sqrt(5 * 10)) niceInterval = 5 * magnitude;
-    else niceInterval = 10 * magnitude;
-
-    const intervalStr = niceInterval.toString();
-    const decimals = intervalStr.includes('.') ? intervalStr.split('.')[1].length : 0;
-    const roundFactor = Math.pow(10, decimals);
-    const snap = (v: number): number => Math.round(v * roundFactor) / roundFactor;
-
-    const tickStart = snap(Math.ceil(min / niceInterval) * niceInterval);
-    const ticks: number[] = [];
-    const epsilon = niceInterval * 1e-6;
-
-    for (let i = 0; i < maxTicks + 3; i++) {
-      const v = snap(tickStart + i * niceInterval);
-      if (v > max + epsilon) break;
-      ticks.push(v);
+    if (tickPositions?.length) {
+      const first = arrayMin(tickPositions);
+      const last = arrayMax(tickPositions);
+      if (freeMin && first <= this.dataRange[0]) min = first;
+      if (freeMax && last >= this.dataRange[1]) max = last;
+      commit();
+      return tickPositions.filter(t => t >= min && t <= max);
     }
 
-    return ticks;
+    const [r0, r1] = this.getRange();
+    const allowDecimals = this.config.allowDecimals !== false;
+    const count = idealTickCount(Math.abs(r1 - r0), this.config.tickPixelInterval ?? 72);
+
+    if (tickAmount && !tickInterval) {
+      commit();
+      return this.scale.ticks(tickAmount);
+    }
+    if (!(max > min)) {
+      commit();
+      return [min];
+    }
+
+    const interval = tickInterval && tickInterval > 0 ? tickInterval : niceInterval(max - min, count, allowDecimals);
+    const startOnTick = isX ? !!this.config.startOnTick : this.config.startOnTick !== false;
+    const endOnTick = isX ? !!this.config.endOnTick : this.config.endOnTick !== false;
+    const { floor, ceiling } = this.config;
+    if (freeMin && startOnTick) {
+      const tick = Math.floor(min / interval + 1e-9) * interval;
+      min = Math.min(min, parseFloat((floor !== undefined ? Math.max(tick, floor) : tick).toPrecision(15)));
+    }
+    if (freeMax && endOnTick) {
+      const tick = Math.ceil(max / interval - 1e-9) * interval;
+      max = Math.max(max, parseFloat((ceiling !== undefined ? Math.min(tick, ceiling) : tick).toPrecision(15)));
+    }
+    commit();
+
+    const ticks = multiplesOf(interval, min, max);
+    /** Zoomed in below `tickInterval` no multiple may be visible. */
+    return ticks.length > 0 ? ticks : niceTicks(min, max, count, allowDecimals);
   }
 
   getPixelForValue(value: number): number {
@@ -1182,36 +1292,12 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
    * SI suffixes (k, M, G, T) are applied only when the tick interval is >= 1000.
    * Below that, plain numbers (with thousands separators) are used, so a small
    * step over large values — e.g. yearly periods like 2023.2 — reads as "2023.2"
-   * rather than "2.023k".
-   *
-   * The spacing is read from the rendered ticks, but those set via d3's
-   * `.ticks(count)` (the tickAmount path) expose no `tickValues()`, so fall back
-   * to the scale's own ticks; for a single-tick/degenerate domain (e.g. a series
-   * with one point) print the value plainly instead of collapsing it to a suffix.
+   * rather than "2.023k". A single tick has no interval, so the scale's own
+   * ticks tell the spacing.
    */
-  private linearTickFormat(value: number, axisGen: D3Axis<any>): string {
-    let tickValues = (axisGen as any).tickValues?.() as number[] | null;
-    if ((!tickValues || tickValues.length < 2) && (this.scale as any)?.ticks) {
-      const derived = (this.scale as any).ticks(10) as number[];
-      if (derived && derived.length >= 2) tickValues = derived;
-    }
-
-    if (tickValues && tickValues.length >= 2) {
-      const rawInterval = Math.abs(tickValues[1] - tickValues[0]);
-      const interval = parseFloat(rawInterval.toPrecision(6));
-      if (interval < 1000) {
-        const intervalStr = interval.toString();
-        const decimals = intervalStr.includes('.') ? intervalStr.split('.')[1].length : 0;
-        const formatted = numberFormat(value, decimals);
-        if (decimals === 0) return formatted;
-        return formatted.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-      }
-      return siFormat(value);
-    }
-
-    return Math.abs(value) < 1e6 ? numberFormat(value) : siFormat(value);
+  protected defaultTickLabel(tick: number): string {
+    return formatLinearTick(tick, this.ticks.length >= 2 ? this.ticks : this.scale.ticks(10));
   }
-
 }
 
 export class LogarithmicAxis extends BaseAxis implements AxisInstance {
@@ -1224,19 +1310,27 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
 
   updateDomain(data: { min: number; max: number }): void {
     let { min, max } = data;
-    min = Math.max(min, 0.001);
-    if (this.config.min !== undefined && this.config.min !== null) {
-      if (this.config.min < 0.001) {
-        console.warn(`LogarithmicAxis: explicit min ${this.config.min} is below 0.001 and will be clamped to 0.001`);
-      }
-      min = Math.max(this.config.min, 0.001);
-    }
     if (this.config.max !== undefined && this.config.max !== null) {
       max = this.config.max;
     }
+    /** Zero and negative values have no logarithm; positive ones are kept however small. */
+    const floor = max > 0 ? Math.min(0.001, max / 1000) : 0.001;
+    if (this.config.min !== undefined && this.config.min !== null) {
+      if (this.config.min <= 0) {
+        console.warn(`LogarithmicAxis: explicit min ${this.config.min} is not positive and will be clamped to ${floor}`);
+      }
+      min = this.config.min;
+    }
+    if (!(min > 0)) min = floor;
+    const { tickPositions } = this.config;
+    if (tickPositions?.length) {
+      const first = arrayMin(tickPositions);
+      if (first > 0 && (this.config.min ?? null) === null) min = Math.min(min, first);
+      if ((this.config.max ?? null) === null) max = Math.max(max, arrayMax(tickPositions));
+    }
 
-    const logMin = Math.log10(Math.max(min, 1e-10));
-    const logMax = Math.log10(Math.max(max, 1e-10));
+    const logMin = Math.log10(Math.max(min, LOG_FLOOR));
+    const logMax = Math.log10(Math.max(max, LOG_FLOOR));
     const logRange = Math.abs(logMax - logMin) || 1;
     const pad = this.config.isX
       ? (this.config.minPadding ?? 0.01)
@@ -1250,10 +1344,10 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
     }
 
     if (this.config.startOnTick) {
-      min = Math.pow(10, Math.floor(Math.log10(Math.max(min, 1e-10))));
+      min = Math.pow(10, Math.floor(Math.log10(Math.max(min, LOG_FLOOR))));
     }
     if (this.config.endOnTick) {
-      max = Math.pow(10, Math.ceil(Math.log10(Math.max(max, 1e-10))));
+      max = Math.pow(10, Math.ceil(Math.log10(Math.max(max, LOG_FLOOR))));
     }
 
     this.scale.domain([min, max]).range(this.getRange());
@@ -1264,13 +1358,13 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
    * tickInterval refers to the exponent interval (1 = every decade, 2 = every other decade).
    * When no tickInterval is set, the axis uses tickPixelInterval to auto-compute the step.
    */
-  private computeLogTicks(): number[] {
+  protected computeTicks(): number[] {
     const domain = this.scale.domain();
-    const lo = Math.log10(Math.max(domain[0], 1e-10));
-    const hi = Math.log10(Math.max(domain[1], 1e-10));
+    const lo = Math.log10(Math.max(domain[0], LOG_FLOOR));
+    const hi = Math.log10(Math.max(domain[1], LOG_FLOOR));
 
-    if (this.config.tickPositions) {
-      return this.config.tickPositions;
+    if (this.config.tickPositions?.length) {
+      return this.config.tickPositions.filter(t => t >= domain[0] * 0.999 && t <= domain[1] * 1.001);
     }
 
     let expStep: number;
@@ -1280,7 +1374,8 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
       expStep = 1;
       const totalDecades = Math.abs(hi - lo);
       if (totalDecades > 12) {
-        const axisLength = this.config.isX ? this.plotArea.width : this.plotArea.height;
+        const [r0, r1] = this.getRange();
+        const axisLength = Math.abs(r1 - r0);
         const minTickSpacing = 20;
         const maxTicks = Math.max(2, Math.floor(axisLength / minTickSpacing));
         expStep = Math.max(1, Math.ceil(totalDecades / maxTicks));
@@ -1291,8 +1386,8 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
     const endExp = Math.ceil(hi);
     const ticks: number[] = [];
 
-    for (const exp of stepValues(startExp, endExp, expStep)) {
-      const val = Math.pow(10, exp);
+    for (const exp of multiplesOf(expStep, startExp, endExp)) {
+      const val = parseFloat(Math.pow(10, exp).toPrecision(12));
       if (val >= domain[0] * 0.999 && val <= domain[1] * 1.001) {
         ticks.push(val);
       }
@@ -1321,30 +1416,8 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
     return ticks;
   }
 
-  render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void {
-    this.plotArea = plotArea;
-    this.scale.range(this.getRange());
-
-    const axisGen = this.createD3Axis(this.scale);
-
-    const ticks = this.computeLogTicks();
-    axisGen.tickValues(ticks);
-
-    if (this.config.labels?.formatter) {
-      const formatter = this.config.labels.formatter;
-      axisGen.tickFormat((d: any) => formatter.call({ value: d, axis: this }));
-    } else {
-      axisGen.tickFormat((d: any) => siFormat(d as number));
-    }
-
-    const axisGroup = group.append('g')
-      .attr('class', `katucharts-axis katucharts-axis-${this.config.isX ? 'x' : 'y'} katucharts-axis-labels`)
-      .attr('transform', this.getTransform(plotArea));
-
-    this.renderGridLines(group, this.scale, plotArea, ticks);
-    axisGroup.call(axisGen as any);
-    this.applyAxisStyles(axisGroup, plotArea);
-    this.renderTitle(axisGroup, plotArea);
+  protected plotPixel(value: number): number {
+    return this.scale(value > 0 ? value : this.scale.domain()[0] / 1e6);
   }
 
   getPixelForValue(value: number): number {
@@ -1357,22 +1430,26 @@ export class LogarithmicAxis extends BaseAxis implements AxisInstance {
   }
 
   applyUserExtremes(min: number, max: number): void {
-    super.applyUserExtremes(Math.max(min, 1e-10), Math.max(max, 1e-10));
+    super.applyUserExtremes(Math.max(min, LOG_FLOOR), Math.max(max, LOG_FLOOR));
   }
 }
 
 export class DateTimeAxis extends BaseAxis implements AxisInstance {
   scale: ScaleTime<number, number>;
+  private readonly isUTC = getUseUTC();
 
   constructor(config: InternalAxisConfig, plotArea: PlotArea) {
     super(config, plotArea);
-    const makeScale = getUseUTC() ? scaleUtc : scaleTime;
+    const makeScale = this.isUTC ? scaleUtc : scaleTime;
     this.scale = makeScale().range(this.getRange()).domain([new Date(), new Date()]) as any;
   }
 
-  updateDomain(data: { min: number; max: number }): void {
-    const min = this.config.min ?? data.min;
-    const max = this.config.max ?? data.max;
+  updateDomain(data: { min: number; max: number; pointPadding?: number }): void {
+    const { tickPositions } = this.config;
+    const positions = tickPositions?.length ? tickPositions.map(Number) : [];
+    const pointPadding = data.pointPadding ?? 0;
+    const min = this.config.min ?? Math.min(data.min - pointPadding, arrayMin(positions, Infinity));
+    const max = this.config.max ?? Math.max(data.max + pointPadding, arrayMax(positions, -Infinity));
     (this.scale as any).domain([new Date(min), new Date(max)]).range(this.getRange());
   }
 
@@ -1382,41 +1459,27 @@ export class DateTimeAxis extends BaseAxis implements AxisInstance {
     (this.scale as any).domain([new Date(lo), new Date(hi === lo ? lo + 1 : hi)]).range(this.getRange());
   }
 
-  render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void {
-    this.plotArea = plotArea;
-    this.scale.range(this.getRange() as any);
-
-    const axisGen = this.createD3Axis(this.scale);
-    this.applyTickFormat(axisGen);
-
-    const axisGroup = group.append('g')
-      .attr('class', `katucharts-axis katucharts-axis-${this.config.isX ? 'x' : 'y'} katucharts-axis-labels`)
-      .attr('transform', this.getTransform(plotArea));
-
-    this.renderGridLines(group, this.scale, plotArea);
-    axisGroup.call(axisGen as any);
-    this.applyAxisStyles(axisGroup, plotArea);
-    this.renderTitle(axisGroup, plotArea);
+  protected computeTicks(): Date[] {
+    const { tickPositions, tickInterval, tickAmount } = this.config;
+    const [min, max] = this.scale.domain().map(Number);
+    if (tickPositions?.length) {
+      return tickPositions.map(t => new Date(t)).filter(t => +t >= min && +t <= max);
+    }
+    if (tickInterval && tickInterval > 0) {
+      const ticks = timeTicksByInterval(min, max, tickInterval, this.isUTC);
+      if (ticks.length > 0) return ticks;
+    }
+    return tickAmount ? this.scale.ticks(tickAmount) : this.scale.ticks();
   }
 
-  /** Render date-formatted ticks on both static and animated redraws (d3's default otherwise). */
-  protected applyTickFormat(axisGen: D3Axis<any>): void {
-    if (this.config.labels?.formatter) {
-      const formatter = this.config.labels.formatter;
-      axisGen.tickFormat((d: any) => formatter.call({ value: d.getTime(), axis: this }));
-    } else if (this.config.dateTimeLabelFormats) {
-      const fmts = this.config.dateTimeLabelFormats;
-      const tf = getUseUTC() ? utcFormat : timeFormat;
-      axisGen.tickFormat((d: any) => {
-        const date = d as Date;
-        const fmt = this.pickDateFormat(date, fmts);
-        return tf(fmt)(date);
-      });
-    }
+  protected defaultTickLabel(tick: Date): string {
+    const fmts = this.config.dateTimeLabelFormats;
+    if (!fmts) return this.scale.tickFormat()(tick);
+    return (this.isUTC ? utcFormat : timeFormat)(this.pickDateFormat(tick, fmts))(tick);
   }
 
   private pickDateFormat(date: Date, fmts: Record<string, string>): string {
-    const utc = getUseUTC();
+    const utc = this.isUTC;
     const ms = utc ? date.getUTCMilliseconds() : date.getMilliseconds();
     const sec = utc ? date.getUTCSeconds() : date.getSeconds();
     const min = utc ? date.getUTCMinutes() : date.getMinutes();
@@ -1545,44 +1608,36 @@ export class CategoryAxis extends BaseAxis implements AxisInstance {
     return ((pixel - r[0]) / (r[1] - r[0])) * n - 0.5;
   }
 
-  protected renderGridLines(
-    group: Selection<SVGGElement, unknown, null, undefined>,
-    scale: any,
-    plotArea: PlotArea,
-    explicitTicks?: number[]
-  ): void {
-    super.renderGridLines(group, scale, plotArea, explicitTicks ?? (this.hasUserExtremes() ? this.visibleIndices() : undefined));
-  }
-
-  render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void {
-    this.plotArea = plotArea;
-    const range = this.getRange() as [number, number];
-    if (isNaN(range[0]) || isNaN(range[1]) || range[0] === range[1]) return;
-    this.scale.range(range);
-
-    const axisGen = this.createD3Axis(this.scale);
-    this.applyTickFormat(axisGen);
-
-    const axisGroup = group.append('g')
-      .attr('class', `katucharts-axis katucharts-axis-${this.config.isX ? 'x' : 'y'} katucharts-axis-labels`)
-      .attr('transform', this.getTransform(plotArea));
-
-    this.renderGridLines(group, this.scale, plotArea);
-    axisGroup.call(axisGen as any);
-    this.applyAxisStyles(axisGroup, plotArea);
-    this.renderTitle(axisGroup, plotArea);
-    this.applyAutoStepIfNeeded(axisGroup);
-  }
-
-  /** Render the category name for each index-keyed tick, on both static and animated redraws. */
-  protected applyTickFormat(axisGen: D3Axis<any>): void {
-    if (this.hasUserExtremes()) axisGen.tickValues(this.visibleIndices());
-    if (this.config.labels?.formatter) {
-      const formatter = this.config.labels.formatter;
-      axisGen.tickFormat((d: any) => formatter.call({ value: this.labels[d as number] ?? d, axis: this }));
-    } else {
-      axisGen.tickFormat((d: any) => this.labels[d as number] ?? '');
+  protected computeTicks(): number[] {
+    const { tickPositions, tickInterval } = this.config;
+    const visible = this.visibleIndices();
+    if (this.labels.length === 0) return [];
+    if (tickPositions?.length) {
+      const wanted = new Set(tickPositions);
+      return visible.filter(i => wanted.has(i));
     }
+    const every = Math.max(1, Math.round(tickInterval ?? 1));
+    return every > 1 ? visible.filter(i => i % every === 0) : visible;
+  }
+
+  protected hasCategoryLabels(): boolean {
+    return true;
+  }
+
+  protected tickValue(tick: number): any {
+    return this.labels[tick] ?? tick;
+  }
+
+  protected defaultTickLabel(tick: number): string {
+    return this.labels[tick] ?? '';
+  }
+
+  protected applyAxisStyles(
+    axisGroup: Selection<SVGGElement, unknown, null, undefined>,
+    plotArea: PlotArea
+  ): void {
+    super.applyAxisStyles(axisGroup, plotArea);
+    this.applyAutoStepIfNeeded(axisGroup);
   }
 
   private applyAutoStepIfNeeded(axisGroup: Selection<SVGGElement, unknown, null, undefined>): void {
@@ -1620,10 +1675,8 @@ export class CategoryAxis extends BaseAxis implements AxisInstance {
   getPixelForValue(value: any): number {
     const bw = this.scale.bandwidth();
     if (typeof value === 'number') {
-      const idx = Math.round(value);
-      const basePixel = (this.scale(idx) ?? 0) + bw / 2;
-      const offset = (value - idx) * bw;
-      return basePixel + offset;
+      const [r0, r1] = this.scale.range();
+      return r0 + ((value + 0.5) / Math.max(this.labels.length, 1)) * (r1 - r0);
     }
     /** A category name resolves to its first matching slot. */
     const idx = this.labels.indexOf(String(value));

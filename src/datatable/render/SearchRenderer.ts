@@ -5,7 +5,6 @@
 import type { SearchOptions, DataTableLangOptions } from '../../types/datatable-options';
 import type { TableTheme } from '../themes/TableTheme';
 import type { EventBus } from '../../core/EventBus';
-import { debounce } from '../../utils/throttle';
 import { ICONS } from './icons';
 
 export class SearchRenderer {
@@ -14,6 +13,8 @@ export class SearchRenderer {
   private lang: DataTableLangOptions;
   private input: HTMLInputElement | null = null;
   private container: HTMLDivElement | null = null;
+  private pending: ReturnType<typeof setTimeout> | null = null;
+  private debounceMs = 300;
 
   constructor(theme: TableTheme, events: EventBus, lang: DataTableLangOptions = {}) {
     this.theme = theme;
@@ -43,13 +44,11 @@ export class SearchRenderer {
     this.input.placeholder = options.placeholder ?? this.lang.search ?? 'Search…';
     if (options.inputStyle) Object.assign(this.input.style, options.inputStyle);
 
-    const debouncedEmit = debounce((query: string) => {
-      this.events.emit('search:change', { query });
-    }, options.debounceMs ?? 300);
-
-    this.input.addEventListener('input', () => debouncedEmit(this.input!.value));
+    this.debounceMs = options.debounceMs ?? 300;
+    this.input.addEventListener('input', () => this.applySoon());
     this.input.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        this.cancelPending();
         this.input!.value = '';
         this.events.emit('search:change', { query: '' });
       }
@@ -61,7 +60,27 @@ export class SearchRenderer {
   }
 
   setValue(query: string): void {
+    this.cancelPending();
     if (this.input) this.input.value = query;
+  }
+
+  /** Text the user typed that has not been applied yet, or null. */
+  getPending(): string | null {
+    return this.pending ? this.getValue() : null;
+  }
+
+  /** Apply the typed query once the user stops typing. */
+  applySoon(): void {
+    this.cancelPending();
+    this.pending = setTimeout(() => {
+      this.pending = null;
+      this.events.emit('search:change', { query: this.getValue() });
+    }, this.debounceMs);
+  }
+
+  private cancelPending(): void {
+    if (this.pending) clearTimeout(this.pending);
+    this.pending = null;
   }
 
   getValue(): string {
@@ -73,6 +92,7 @@ export class SearchRenderer {
   }
 
   destroy(): void {
+    this.cancelPending();
     if (this.container) {
       this.container.remove();
       this.container = null;

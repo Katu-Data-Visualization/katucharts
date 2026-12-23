@@ -29,6 +29,10 @@ export interface HoverManagerConfig {
   lineWidthPlus: number;
   baseLineWidth: number;
   getColor: (d: PointOptions) => string;
+  /** Axis value a point is drawn at, when it differs from its y (stacked series). */
+  getY?: (d: PointOptions) => number;
+  /** Default action of a click the handlers did not cancel. */
+  onClick?: (d: PointOptions, index: number, marker: Selection<SVGCircleElement, unknown, null, undefined>, event: MouseEvent) => void;
 }
 
 const registry = new WeakMap<SVGSVGElement, HoverManager[]>();
@@ -36,11 +40,19 @@ const registry = new WeakMap<SVGSVGElement, HoverManager[]>();
 /**
  * Drops managers whose series group has been removed from the DOM — every
  * re-render (zoom, redraw, setData, resize) builds new ones — so stale managers
- * can't keep answering hover and clicks at old pixel positions.
+ * can't keep answering hover and clicks at old pixel positions. One with a
+ * hovered point is kept until its series is drawn again and takes the hover
+ * over, or until the pointer moves and `event` ends the hover.
  */
-function pruneDetached(managers: HoverManager[]): void {
+function pruneDetached(managers: HoverManager[], event?: MouseEvent): void {
   for (let i = managers.length - 1; i >= 0; i--) {
-    if (!managers[i].isAttached()) managers.splice(i, 1);
+    const mgr = managers[i];
+    if (mgr.isAttached()) continue;
+    if (mgr.currentIdx >= 0) {
+      if (!event) continue;
+      mgr.hideHover(event);
+    }
+    managers.splice(i, 1);
   }
 }
 
@@ -67,7 +79,7 @@ function getOrCreateRegistry(svg: SVGSVGElement): HoverManager[] {
     const currentPlotArea = (): PlotArea | null => managers![managers!.length - 1]?.plotArea ?? null;
 
     select(svg).on('mousemove.hover-shared', (event: MouseEvent) => {
-      pruneDetached(managers!);
+      pruneDetached(managers!, event);
       const plotArea = currentPlotArea();
       const pt = toPlotPoint(svg, event);
       if (!plotArea || !pt) return;
@@ -115,7 +127,7 @@ function getOrCreateRegistry(svg: SVGSVGElement): HoverManager[] {
      */
     select(svg).on('click.hover-shared', (event: MouseEvent) => {
       if (handledClicks.has(event)) return;
-      pruneDetached(managers!);
+      pruneDetached(managers!, event);
       const plotArea = currentPlotArea();
       const pt = toPlotPoint(svg, event);
       if (!plotArea || !pt) return;
@@ -139,17 +151,28 @@ export class HoverManager {
   private hoverGroup: Selection<SVGGElement, unknown, null, undefined>;
   private halo: Selection<SVGCircleElement, unknown, null, undefined>;
   private hoverMarker: Selection<SVGCircleElement, unknown, null, undefined>;
-  private xPositions: Float64Array;
+  /** Points with a value, in ascending pixel order along the x axis, and their pixels. */
   private validData: PointOptions[];
+  private xPositions: Float64Array;
+  /** On an inverted chart the x axis runs down the plot. */
+  private inverted: boolean;
   currentIdx: number = -1;
+  private lastEvent?: MouseEvent;
+  /** Where the hovered point was when it was last reported. */
+  private shownAt?: { cx: number; cy: number };
 
   constructor(readonly config: HoverManagerConfig) {
     const { group, data, xAxis, plotArea } = config;
 
-    this.validData = data.filter(d => d.y !== null && d.y !== undefined);
-    this.xPositions = new Float64Array(this.validData.length);
-    for (let i = 0; i < this.validData.length; i++) {
-      this.xPositions[i] = xAxis.getPixelForValue(this.validData[i].x ?? i);
+    this.inverted = !!xAxis.config._inverted;
+    this.validData = data.filter(d => (d.y ?? (d as { high?: number }).high ?? null) !== null);
+    const positions = Float64Array.from(this.validData, (d, i) => xAxis.getPixelForValue(d.x ?? i));
+    if (positions.some((px, i) => i > 0 && px < positions[i - 1])) {
+      const order = Array.from(positions.keys()).sort((a, b) => positions[a] - positions[b]);
+      this.validData = order.map(i => this.validData[i]);
+      this.xPositions = Float64Array.from(order, i => positions[i]);
+    } else {
+      this.xPositions = positions;
     }
 
     this.hoverGroup = group.append('g').attr('class', 'katucharts-hover-targets');
@@ -169,12 +192,54 @@ export class HoverManager {
     const svgNode = group.node()?.ownerSVGElement;
     if (svgNode) {
       const managers = getOrCreateRegistry(svgNode);
-      for (let i = managers.length - 1; i >= 0; i--) {
-        if (managers[i].config.series === config.series) managers.splice(i, 1);
-      }
+      /** In the place of the one it replaces, as the first of two equally close points is hovered. */
+      const at = managers.findIndex(m => m.config.series === config.series);
+      const replaced = at >= 0 ? managers[at] : undefined;
+      if (replaced) managers[at] = this;
+      else managers.push(this);
       pruneDetached(managers);
-      managers.push(this);
+      if (replaced) this.takeOver(replaced);
     }
+  }
+
+  /** Carries the hovered point over from the manager this one replaces. */
+  private takeOver(replaced: HoverManager): void {
+    if (replaced.currentIdx < 0) return;
+    const { series, events } = this.config;
+    const event = replaced.lastEvent;
+    const point = replaced.validData[replaced.currentIdx];
+    let idx = this.validData.indexOf(point);
+    if (idx < 0) idx = this.validData.findIndex(d => d.x !== undefined && d.x === point.x);
+    if (idx < 0 || series.visible === false) {
+      events.emit('point:mouseout', { point, index: replaced.currentIdx, series, event });
+      return;
+    }
+
+    this.currentIdx = idx;
+    this.lastEvent = event;
+    const d = this.validData[idx];
+    const { cx, cy } = this.pixelOf(idx);
+    const color = this.config.getColor(d);
+    this.halo.attr('cx', cx).attr('cy', cy).attr('fill', color)
+      .attr('r', this.config.haloSize).attr('opacity', this.config.haloOpacity);
+    this.hoverMarker.attr('cx', cx).attr('cy', cy).attr('fill', color)
+      .attr('r', this.config.hoverRadius).attr('opacity', 1).attr('stroke-width', this.config.hoverLineWidth);
+    const { pathSelection, lineWidthPlus, baseLineWidth } = this.config;
+    if (lineWidthPlus && pathSelection) {
+      pathSelection.interrupt('hover').attr('stroke-width', baseLineWidth + lineWidthPlus);
+    }
+
+    const before = replaced.shownAt;
+    this.shownAt = { cx, cy };
+    if (d !== point || !before || before.cx !== cx || before.cy !== cy) {
+      events.emit('point:moved', { point: d, index: this.dataIndex(idx), series, event, plotX: cx, plotY: cy });
+    }
+  }
+
+  private pixelOf(idx: number): { cx: number; cy: number } {
+    const alongX = this.xPositions[idx];
+    const alongY = this.config.yAxis.getPixelForValue(this.valueAtPoint(this.validData[idx]));
+    return this.inverted ? { cx: alongY, cy: alongX } : { cx: alongX, cy: alongY };
   }
 
   get plotArea(): PlotArea {
@@ -185,13 +250,25 @@ export class HoverManager {
     return !!this.hoverGroup.node()?.isConnected;
   }
 
+  private valueAtPoint(d: PointOptions): number {
+    return this.config.getY ? this.config.getY(d) : (d.y ?? 0);
+  }
+
   /** Hidden series take no hover or clicks. */
   isActive(): boolean {
     return this.config.series.visible !== false && this.isAttached();
   }
 
-  findCandidate(mx: number, my: number): { idx: number; dist: number } | null {
+  /** Position of a point in the series data, which holds more points than are drawn here. */
+  private dataIndex(idx: number): number {
+    const index = this.config.series.data.indexOf(this.validData[idx]);
+    return index >= 0 ? index : idx;
+  }
+
+  findCandidate(x: number, y: number): { idx: number; dist: number } | null {
     const { yAxis } = this.config;
+    const mx = this.inverted ? y : x;
+    const my = this.inverted ? x : y;
     const arr = this.xPositions;
     if (arr.length === 0) return null;
 
@@ -208,7 +285,7 @@ export class HoverManager {
     const checkRange = 2;
     for (let i = Math.max(0, lo - checkRange); i <= Math.min(arr.length - 1, lo + checkRange); i++) {
       const px = arr[i];
-      const py = yAxis.getPixelForValue(this.validData[i].y ?? 0);
+      const py = yAxis.getPixelForValue(this.valueAtPoint(this.validData[i]));
       const d = Math.sqrt((px - mx) ** 2 + (py - my) ** 2);
       if (d < bestDist) {
         bestDist = d;
@@ -224,26 +301,27 @@ export class HoverManager {
     if (this.currentIdx < 0) return;
     const { series } = this.config;
     const d = this.validData[this.currentIdx];
-    const dataIndex = series.data.indexOf(d);
-    series.firePointClick(d, dataIndex >= 0 ? dataIndex : this.currentIdx, event);
+    const index = this.dataIndex(this.currentIdx);
+    if (series.firePointClick(d, index, event)) this.config.onClick?.(d, index, this.hoverMarker, event);
   }
 
   showHover(idx: number, event: MouseEvent): void {
     if (idx < 0 || idx >= this.validData.length) return;
 
-    const { series, events, yAxis, haloSize, haloOpacity, hoverRadius, hoverLineWidth, pathSelection, lineWidthPlus, baseLineWidth, getColor } = this.config;
+    const { series, events, haloSize, haloOpacity, hoverRadius, hoverLineWidth, pathSelection, lineWidthPlus, baseLineWidth, getColor } = this.config;
     const d = this.validData[idx];
-    const cx = this.xPositions[idx];
-    const cy = yAxis.getPixelForValue(d.y ?? 0);
+    const { cx, cy } = this.pixelOf(idx);
     const color = getColor(d);
 
     if (this.currentIdx >= 0 && this.currentIdx !== idx) {
       events.emit('point:mouseout', {
-        point: this.validData[this.currentIdx], index: this.currentIdx, series, event,
+        point: this.validData[this.currentIdx], index: this.dataIndex(this.currentIdx), series, event,
       });
     }
 
     this.currentIdx = idx;
+    this.lastEvent = event;
+    this.shownAt = { cx, cy };
 
     this.halo
       .attr('cx', cx).attr('cy', cy)
@@ -266,10 +344,8 @@ export class HoverManager {
     }
 
     events.emit('point:mouseover', {
-      point: d, index: idx, series, event, plotX: cx, plotY: cy,
+      point: d, index: this.dataIndex(idx), series, event, plotX: cx, plotY: cy,
     });
-    d.events?.mouseOver?.call(d, event);
-    (series.config as any).point?.events?.mouseOver?.call(d, event);
   }
 
   hideHover(event: MouseEvent): void {
@@ -277,9 +353,7 @@ export class HoverManager {
 
     if (this.currentIdx >= 0) {
       const d = this.validData[this.currentIdx];
-      events.emit('point:mouseout', { point: d, index: this.currentIdx, series, event });
-      d.events?.mouseOut?.call(d, event);
-      (series.config as any).point?.events?.mouseOut?.call(d, event);
+      events.emit('point:mouseout', { point: d, index: this.dataIndex(this.currentIdx), series, event });
     }
 
     this.halo.transition().duration(HOVER_DURATION).ease(EASE_HOVER)
@@ -293,27 +367,5 @@ export class HoverManager {
     }
 
     this.currentIdx = -1;
-  }
-
-  private findNearest(targetX: number): number {
-    const arr = this.xPositions;
-    if (arr.length === 0) return -1;
-
-    let lo = 0;
-    let hi = arr.length - 1;
-
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (arr[mid] < targetX) lo = mid + 1;
-      else hi = mid;
-    }
-
-    if (lo > 0 && Math.abs(arr[lo - 1] - targetX) < Math.abs(arr[lo] - targetX)) {
-      lo = lo - 1;
-    }
-
-    if (Math.abs(arr[lo] - targetX) > 30) return -1;
-
-    return lo;
   }
 }

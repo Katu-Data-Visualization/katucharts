@@ -2,7 +2,7 @@
 
 D3.js charting library with a declarative configuration interface.
 
-![version](https://img.shields.io/badge/version-0.2.3-blue) ![license](https://img.shields.io/badge/license-KatuCharts_EULA-orange)
+![version](https://img.shields.io/badge/version-0.2.32-blue) ![license](https://img.shields.io/badge/license-KatuCharts_EULA-orange)
 
 ---
 
@@ -50,7 +50,7 @@ bun add katucharts.js
 Optional peer dependencies:
 
 ```bash
-# required only for PDF export
+# used by PDF export; see "PDF export" below
 npm install jspdf
 pnpm add jspdf
 
@@ -88,6 +88,23 @@ KatuCharts.chart('container', {
 </script>
 ```
 
+The global has the whole API of the ESM build, named exports included
+(`KatuCharts.setLicenseKey`, `KatuCharts.ExportModule`, …). The modules have their own
+files and globals:
+
+| File in `dist/` | Global |
+|-----------------|--------|
+| `katucharts-bio.umd.js` | `KatuChartsBio` |
+| `katucharts-finance.umd.js` | `KatuChartsFinance` |
+| `katucharts-datatable.umd.js` | `KatuChartsDataTable` |
+| `katucharts-react.umd.js` (needs the `React` and `ReactDOM` globals, React 17 or 18) | `KatuChartsReact` |
+
+**CommonJS**
+
+```js
+const KatuCharts = require('katucharts.js');
+```
+
 **With modules**
 
 ```js
@@ -98,6 +115,9 @@ import { FinanceModule } from 'katucharts.js/finance';
 KatuCharts.use(BioModule);
 KatuCharts.use(FinanceModule);
 ```
+
+Importing `katucharts.js/bio` or `katucharts.js/finance` already registers its series
+types, so `import 'katucharts.js/bio';` alone is enough too.
 
 ---
 
@@ -159,16 +179,16 @@ KatuCharts.use(FinanceModule);
 
 | Type | Description |
 |------|-------------|
-| `sankey` | Flow/alluvial diagram (requires `d3-sankey`) |
+| `sankey` | Flow/alluvial diagram |
 | `networkgraph` | Force-directed network graph |
 | `dependencywheel` | Circular dependency diagram |
 
-### Financial (`katucharts/finance`)
+### Financial (`katucharts.js/finance`)
 
 | Type | Description |
 |------|-------------|
-| `candlestick` | OHLC candlestick |
-| `ohlc` | Open-High-Low-Close bars |
+| `candlestick` | OHLC candlestick (also in the main bundle) |
+| `ohlc` | Open-High-Low-Close bars (also in the main bundle) |
 | `heikinashi` | Heikin-Ashi candlestick |
 | `hollowcandlestick` | Hollow candlestick |
 | `volume` | Trading volume bars |
@@ -178,8 +198,9 @@ KatuCharts.use(FinanceModule);
 | `kagi` | Price reversal chart |
 | `pointandfigure` | Point & figure chart |
 | `linebreak` | Line break reversal chart |
+| `vbp` | Volume by price |
 
-### Bioinformatics (`katucharts/bio`)
+### Bioinformatics (`katucharts.js/bio`)
 
 | Type | Description |
 |------|-------------|
@@ -192,16 +213,17 @@ KatuCharts.use(FinanceModule);
 | `clusteredheatmap` | Heatmap with dendrograms |
 | `phylotree` | Phylogenetic tree |
 | `circos` | Circos circular layout |
-| `circosChord` | Circos chord diagram |
 | `circosHeatmap` | Circos heatmap tracks |
 | `circosComparative` | Circos comparative layout |
 | `circosSpiral` | Circos spiral layout |
+| `pcoa` | PCoA / ordination scatter with confidence ellipses |
 
 ---
 
 ## KatuCharts API
 
-All methods are on the `KatuCharts` static object.
+All methods are on the `KatuCharts` static object, and are also named exports
+(`import { chart, setOptions } from 'katucharts.js'`).
 
 ### `KatuCharts.chart(container, options)`
 
@@ -216,6 +238,17 @@ Creates and returns a Chart instance.
 
 ```js
 const chart = KatuCharts.chart('my-chart', { series: [{ data: [1, 2, 3] }] });
+```
+
+### `KatuCharts.stockChart(container, options)`
+
+Same as `chart`, with the navigator, the range selector, a shared tooltip and a
+datetime x-axis enabled by default. Any option you set wins.
+
+```js
+KatuCharts.stockChart('container', {
+  series: [{ name: 'AAPL', data: [[1704067200000, 185.6], [1704153600000, 184.2], [1704240000000, 181.9]] }]
+});
 ```
 
 ### `KatuCharts.setOptions(options)`
@@ -242,12 +275,12 @@ import { FinanceModule } from 'katucharts.js/finance';
 KatuCharts.use(FinanceModule);
 ```
 
-### `KatuCharts.dateFormat(value, format)`
+### `KatuCharts.dateFormat(format, timestamp)`
 
-Formats a date using D3 time format strings.
+Formats a timestamp (milliseconds) using `%`-style time format strings.
 
 ```js
-KatuCharts.dateFormat(new Date(), '%Y-%m-%d');
+KatuCharts.dateFormat('%Y-%m-%d', Date.now());
 ```
 
 ### `KatuCharts.numberFormat(value, decimals?)`
@@ -272,7 +305,8 @@ Removes HTML tags from a string.
 
 ### `KatuCharts.color(input)`
 
-Parses a color string (hex, rgb, named) and returns `{ r, g, b, a? }`.
+Parses a color string (hex, rgb, named) and returns `{ r, g, b, a }` with the helpers
+`setOpacity(opacity)`, `brighten(amount)` and `get('rgba')`.
 
 ### `KatuCharts.getPalette(name)`
 
@@ -280,7 +314,8 @@ Returns a color array for a named palette. Available palettes are listed in `Kat
 
 ### `KatuCharts.setTheme(name)`
 
-Applies a named theme from `KatuCharts.THEMES` to all subsequent charts.
+Applies a named theme to all subsequent charts. The names are listed in
+`KatuCharts.themeNames`, the definitions in `KatuCharts.themes`.
 
 ### `KatuCharts.ChartRegistry`
 
@@ -299,41 +334,66 @@ Low-level registry for series type constructors.
 
 Methods available on the object returned by `KatuCharts.chart()`.
 
-### `chart.update(options, redraw?)`
+### `chart.update(options, redraw?, oneToOne?, animation?)`
 
-Updates configuration and optionally redraws. Pass `redraw: false` to batch multiple updates.
+Merges the options into the current ones and optionally redraws. Pass `redraw: false` to batch
+multiple updates. A plain axis object changes the first axis; an array changes axes by `id` or
+position. A `series` list says which series the chart has, so a shorter one removes the others: pass
+`oneToOne: false` to keep them, or `true` to also remove axes left out of the new options.
 
 ```js
 chart.update({ title: { text: 'New Title' } });
 ```
 
+### `chart.replaceCallbacks(replacements)`
+
+Swaps functions in the options for others without redrawing, from a `Map` of old to new. Meant for
+framework wrappers that receive equal options with new closures.
+
 ### `chart.destroy()`
 
 Removes the chart from the DOM and releases all resources.
 
-### `chart.redraw(animate?)`
+### `chart.redraw()`
 
-Forces a full redraw. Pass `false` to skip animation.
+Forces a full redraw.
 
 ### `chart.reflow()`
 
 Recalculates layout and responsive breakpoints. Call after the container is resized.
 
-### `chart.getContainer()`
+### `chart.container`
 
-Returns the container `HTMLElement`.
+The container `HTMLElement`.
 
 ### `chart.getSVG()`
 
-Returns the root `SVGSVGElement`, or `null` if not yet rendered.
+Returns the chart as a self-contained SVG string, with computed styles inlined.
 
-### `chart.getSeries(index?)`
+### `chart.series`, `chart.xAxis`, `chart.yAxis`
 
-Returns a single `BaseSeries` by index, or all series if index is omitted.
+Arrays with the series and axis instances, for example `chart.series[0].addPoint({ x: 3, y: 7 })`
+or `chart.yAxis[0].setExtremes(0, 100)`.
 
-### `chart.getAxis(isX?, index?)`
+### `chart.get(id)`
 
-Returns an axis instance. Pass `true` for X-axes, `false` for Y-axes. Omit `index` to get all.
+Returns the series or axis with that `id`, or `undefined`.
+
+### `chart.addSeries(options, redraw?)`
+
+Adds a series and returns its instance.
+
+### `chart.setTitle(title, subtitle?)`
+
+Replaces the title and, optionally, the subtitle.
+
+### `chart.setSize(width, height)`
+
+Resizes the chart.
+
+### `chart.getCSV()`, `chart.getTable()`, `chart.getDataRows()`
+
+Return the chart data as a CSV string, an HTML table string, or an array of rows.
 
 ### `chart.showLoading(text?)`
 
@@ -343,7 +403,7 @@ Shows a loading overlay with optional text.
 
 Hides the loading overlay.
 
-### `chart.print(maxWidth?)`
+### `chart.print()`
 
 Opens the browser print dialog for the chart.
 
@@ -352,12 +412,8 @@ Opens the browser print dialog for the chart.
 Triggers an export. Merges with chart's `exporting` config.
 
 ```js
-chart.exportChart({ format: 'image/png', filename: 'my-chart' });
+chart.exportChart({ type: 'image/png', filename: 'my-chart' });
 ```
-
-### `chart.fireEvent(eventName, eventObject?)`
-
-Manually fires a chart event.
 
 ---
 
@@ -438,7 +494,7 @@ Both accept a single object or an array for multiple axes.
 | `max` | `number \| null` | auto | Axis maximum |
 | `softMin` | `number` | — | Soft minimum (data can exceed it) |
 | `softMax` | `number` | — | Soft maximum |
-| `tickInterval` | `number` | auto | Interval between ticks |
+| `tickInterval` | `number` | auto | Interval between ticks, placed at its multiples |
 | `tickAmount` | `number` | — | Exact number of ticks |
 | `tickLength` | `number` | `10` | Tick mark length |
 | `tickWidth` | `number` | `1` | Tick mark width |
@@ -448,7 +504,7 @@ Both accept a single object or an array for multiple axes.
 | `gridLineDashStyle` | `string` | `'Solid'` | |
 | `lineWidth` | `number` | `1` | Axis line width |
 | `opposite` | `boolean` | `false` | Place on opposite side (right/top) |
-| `reversed` | `boolean` | `false` | Reverse scale direction |
+| `reversed` | `boolean` | `false` | Reverse scale direction. The x axis of `bar` and inverted charts defaults to `true`, so the first category is on top |
 | `visible` | `boolean` | `true` | |
 | `categories` | `string[]` | — | Category axis values |
 | `crosshair` | `boolean \| object` | `false` | `{ width, color, dashStyle, snap }` |
@@ -699,7 +755,7 @@ tooltip: {
 | `floating` | `boolean` | `false` | Overlap chart area |
 | `x` | `number` | `0` | Horizontal offset |
 | `y` | `number` | `0` | Vertical offset |
-| `maxHeight` | `number` | — | Max height before scrolling |
+| `maxHeight` | `number` | — | Max height before paging (a side legend defaults to the chart height) |
 | `itemDistance` | `number` | `20` | Space between items |
 | `symbolWidth` | `number` | `16` | Legend symbol width |
 | `symbolHeight` | `number` | `12` | Legend symbol height |
@@ -717,7 +773,7 @@ tooltip: {
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | Show export button |
-| `format` | `string` | `'image/png'` | Default export format |
+| `type` | `string` | `'image/png'` | Default export format: `'image/png'`, `'image/jpeg'`, `'image/svg+xml'` or `'application/pdf'` |
 | `scale` | `number` | `2` | Resolution multiplier |
 | `quality` | `number` | `0.95` | JPEG quality (0–1) |
 | `filename` | `string` | `'chart'` | Downloaded file name |
@@ -744,7 +800,7 @@ exporting: {
 |--------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | ARIA roles and descriptions |
 | `description` | `string` | auto | Override auto-generated description |
-| `landmarkVerbosity` | `'all' \| 'minimal' \| 'none'` | `'all'` | |
+| `landmarkVerbosity` | `'all' \| 'one' \| 'disabled'` | `'all'` | |
 | `keyboardNavigation.enabled` | `boolean` | `true` | |
 | `announceNewData.enabled` | `boolean` | `false` | Announce streaming updates |
 | `announceNewData.minAnnounceInterval` | `number` | `5000` | Milliseconds between announcements |
@@ -769,16 +825,14 @@ Each top-level series point references a drilldown series by `drilldown: 'id'`.
 ### responsive
 
 ```js
-chart: {
-  responsive: {
-    rules: [{
-      condition: { maxWidth: 600 },
-      chartOptions: {
-        legend: { enabled: false },
-        yAxis: { title: { text: '' } }
-      }
-    }]
-  }
+responsive: {
+  rules: [{
+    condition: { maxWidth: 600 },
+    chartOptions: {
+      legend: { enabled: false },
+      yAxis: { title: { text: '' } }
+    }
+  }]
 }
 ```
 
@@ -795,44 +849,65 @@ import { FinanceModule } from 'katucharts.js/finance';
 KatuCharts.use(FinanceModule);
 ```
 
-Enables all [financial chart types](#financial-katucharts-finance) plus technical indicators.
+Enables all [financial chart types](#financial-katuchartsjsfinance) plus technical indicators.
 
 **Technical Indicators**
 
-Indicators are computed from OHLCV data and rendered as overlay series.
+An indicator is a series whose `type` is the indicator name. It is computed from the
+series named in `linkedTo` (or the first non-indicator series) and drawn as an overlay.
 
-| Indicator | Constructor | Parameters |
-|-----------|------------|------------|
-| SMA | `SMA(data, period)` | period |
-| EMA | `EMA(data, period, multiplier?)` | period, optional multiplier |
-| WMA | `WMA(data, period)` | period |
-| RSI | `RSI(data, period)` | period |
-| MACD | `MACD(data, fast, slow, signal)` | fast/slow/signal periods |
-| Stochastic | `Stochastic(data, kPeriod, smoothK, smoothD)` | |
-| Bollinger Bands | `BollingerBands(data, period, stdDevs)` | |
-| ATR | `ATR(data, period)` | |
-| VWAP | `VWAP(data, volumeKey)` | key for volume column |
-| OBV | `OBV(data)` | |
-| Ichimoku | `IchimokuCloud(data, tenkan, kijun, ...)` | |
-
-All indicators expose `.calculate()` and `.getResult()` and return data in `[x, y]` series format.
+| Indicator | Series `type` | `params` (defaults) |
+|-----------|---------------|---------------------|
+| SMA, EMA, WMA, DEMA, TEMA | `sma`, `ema`, `wma`, `dema`, `tema` | `period` (14) |
+| RSI | `rsi` | `period` (14) |
+| MACD | `macd` | `fastPeriod` (12), `slowPeriod` (26), `signalPeriod` (9) |
+| Stochastic | `stochastic` | `kPeriod` (14), `dPeriod` (3), `smoothK` (3) |
+| CCI | `cci` | `period` (20) |
+| ROC | `roc` | `period` (9) |
+| Momentum | `momentum` | `period` (14) |
+| Bollinger Bands | `bb` | `period` (20), `stdDev` (2) |
+| ATR | `atr` | `period` (14) |
+| ADX | `adx` | `period` (14) |
+| Parabolic SAR | `psar` | `increment` (0.02), `maximum` (0.2) |
+| VWAP | `vwap` | — |
+| OBV | `obv` | — |
+| Volume by price | `vbp` | `ranges` (12) |
+| Ichimoku | `ichimoku` | `tenkanPeriod` (9), `kijunPeriod` (26), `senkouBPeriod` (52), `displacement` (26) |
 
 ```js
-import { FinanceModule, EMA } from 'katucharts.js/finance';
+import KatuCharts from 'katucharts.js';
+import 'katucharts.js/finance';
 
-KatuCharts.use(FinanceModule);
-
-const ema = new EMA(ohlcData, 20);
-ema.calculate();
-const emaData = ema.getResult();
+const candles = [
+  { x: 1704067200000, open: 187, high: 188, low: 183, close: 185, volume: 82000 },
+  { x: 1704153600000, open: 184, high: 186, low: 183, close: 184, volume: 58000 },
+  { x: 1704240000000, open: 182, high: 183, low: 180, close: 181, volume: 71000 },
+  { x: 1704326400000, open: 182, high: 184, low: 181, close: 183, volume: 62000 }
+];
 
 KatuCharts.chart('container', {
+  xAxis: { type: 'datetime' },
   series: [
-    { type: 'candlestick', name: 'AAPL', data: ohlcData },
-    { type: 'line', name: 'EMA 20', data: emaData, lineWidth: 1 }
+    { id: 'aapl', type: 'candlestick', name: 'AAPL', data: candles },
+    { type: 'ema', linkedTo: 'aapl', params: { period: 3 }, lineWidth: 1 }
   ]
 });
 ```
+
+To get the numbers without drawing them, call `calculate(points, params)` on the exported
+calculator. The points are objects with `x`, `open`, `high`, `low`, `close` and, for the
+volume indicators, `volume`.
+
+```js
+import { EMA } from 'katucharts.js/finance';
+
+const { values } = EMA.calculate(candles, { period: 3 });
+// [{ x, y: null }, { x, y: null }, { x, y: 183.33 }, { x, y: 183.17 }]
+```
+
+`values` holds `{ x, y }` points, with `y: null` while there is not enough history. MACD
+and Stochastic also return `signal` (MACD a `histogram` too), and Bollinger Bands and
+Ichimoku return `bands`.
 
 ### Bio Module
 
@@ -843,9 +918,15 @@ import { BioModule } from 'katucharts.js/bio';
 KatuCharts.use(BioModule);
 ```
 
-Enables all [bioinformatics chart types](#bioinformatics-katuchartsbio).
+Enables all [bioinformatics chart types](#bioinformatics-katuchartsjsbio).
 
 ```js
+const genes = [
+  { symbol: 'TP53', log2fc: 2.4, pvalue: 0.00001 },
+  { symbol: 'EGFR', log2fc: -1.8, pvalue: 0.0004 },
+  { symbol: 'ACTB', log2fc: 0.1, pvalue: 0.7 }
+];
+
 KatuCharts.chart('container', {
   series: [{
     type: 'volcano',
@@ -862,56 +943,68 @@ import KatuCharts from 'katucharts.js';
 import { DataTableModule, DataTable } from 'katucharts.js/datatable';
 
 KatuCharts.use(DataTableModule);
+
+const data = [{ name: 'Alpha', value: 1.5 }, { name: 'Beta', value: 2.25 }];
+KatuCharts.dataTable('container', { data });   // same as new DataTable('container', { data })
 ```
 
 **`new DataTable(container, options)`**
 
 | Method | Description |
 |--------|-------------|
-| `setData(data, columns?)` | Replace all data |
+| `setData(data, columns?)` | Replace all data, and the columns when given |
 | `getData()` | Return current data array |
 | `getSelectedRows()` | Return selected row objects |
-| `selectRows(indices, triggerEvent?)` | Programmatic selection |
-| `deselectRows(indices?, triggerEvent?)` | Deselect rows |
-| `clearSelection()` | Clear all selections |
-| `sort(columnId, direction?)` | Sort by column |
-| `filter(filters)` | Apply `[{ column, value, operator }]` filters |
+| `selectRow(index)` | Select a row, or several when given an array of indices |
+| `deselectRow(index)` | Deselect a row, or several |
+| `selectRows(indices, triggerEvent?)` / `deselectRows(indices?, triggerEvent?)` | Same for several rows, optionally without firing `selectionChange` |
+| `selectAll()` / `deselectAll()` / `clearSelection()` | Select all rows / clear the selection |
+| `sort(column, direction?)` | Sort by column |
+| `setFilter(column, value)` / `clearFilter(column?)` | Set or remove a column filter |
+| `filter([{ column, value }, ...])` | Replace every active column filter |
 | `search(query)` | Global text search |
-| `exportData(format, filename?)` | Download as `'csv'` or `'json'` |
+| `exportCSV()` / `exportJSON()` | Download the data |
+| `exportData(format, filename?)` | Download as `'csv'`, `'json'` or `'html'`, or copy with `'clipboard'` |
 | `destroy()` | Remove and release resources |
 
 **ColumnDefinition**
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `id` | `string` | **required** — column identifier |
+| `field` | `string` | **required** — key of the column in each row (`id` and `accessorKey` are accepted too) |
 | `title` | `string` | Header label |
 | `type` | `'string' \| 'number' \| 'date' \| 'boolean' \| 'custom'` | |
 | `width` | `number \| string` | Column width |
 | `sortable` | `boolean` | |
 | `filterable` | `boolean` | |
-| `formatter` | `(value, row) => string` | Custom cell renderer |
+| `accessorFn` | `(row) => any` | Computes the cell value instead of reading `field` |
+| `formatter` | `(value, row) => string` | Custom cell text; `this` has `value`, `row`, `column` and `rowIndex` |
 | `visible` | `boolean` | |
 | `align` | `'left' \| 'center' \| 'right'` | |
 | `pinned` | `'left' \| 'right' \| false` | Freeze column |
-| `cellStyle` | `(value, row) => CSSObject` | Dynamic inline style |
+| `cellStyle` | `object \| (value, row) => object` | Inline style; same `this` as `formatter` |
 
 **DataTableOptions (key fields)**
 
 ```js
+const rows = [{ name: 'Alpha', value: 1.5 }, { name: 'Beta', value: 2.25 }];
+
 const table = new DataTable('container', {
   data: rows,
   columns: [
-    { id: 'name', title: 'Name', type: 'string', sortable: true },
-    { id: 'value', title: 'Value', type: 'number', formatter: (v) => v.toFixed(2) }
+    { field: 'name', title: 'Name', type: 'string', sortable: true },
+    { field: 'value', title: 'Value', type: 'number', formatter: (value) => value.toFixed(2) }
   ],
-  selection: { enabled: true, mode: 'multiple' },
-  pagination: { enabled: true, pageSize: 25, pageSizeOptions: [10, 25, 50] },
+  selection: { mode: 'multi', checkbox: true },
+  pagination: { enabled: true, pageSize: 25, pageSizes: [10, 25, 50] },
   sorting: { enabled: true, multiSort: true },
-  filtering: { enabled: true, mode: 'both' },
-  export: { enabled: true, formats: ['csv', 'json'], filename: 'export' }
+  filtering: { enabled: true, showFilterRow: true },
+  exporting: { enabled: true, formats: ['csv', 'json'], filename: 'export' }
 });
 ```
+
+`selection.mode: 'multiple'`, `pagination.pageSizeOptions` and `export` are accepted as other names
+for `'multi'`, `pageSizes` and `exporting`.
 
 ### React Wrapper
 
@@ -943,6 +1036,9 @@ function SalesChart() {
 | `options` | `KatuChartsOptions` | **required** — chart configuration |
 | `callback` | `(chart) => void` | Called after chart is initialized |
 | `containerProps` | `HTMLAttributes<HTMLDivElement>` | Props for the wrapper `<div>` |
+| `constructorType` | `string` | Factory to call instead of `chart`, for example `'stockChart'` |
+| `immutable` | `boolean` | Recreate the chart on every options change instead of updating it |
+| `allowChartUpdate` | `boolean` | `false` ignores later options changes |
 
 ---
 
@@ -951,12 +1047,12 @@ function SalesChart() {
 ### StreamAdapter
 
 ```js
-import { StreamAdapter } from 'katucharts.js';
+import KatuCharts, { StreamAdapter } from 'katucharts.js';
 
 const chart = KatuCharts.chart('container', {
   series: [{ type: 'line', name: 'Live', data: [] }]
 });
-const series = chart.getSeries(0);
+const series = chart.series[0];
 ```
 
 **`StreamAdapter.fromWebSocket(ws, series, parseMessage, options?)`**
@@ -966,7 +1062,7 @@ const ws = new WebSocket('wss://feed.example.com');
 const sub = StreamAdapter.fromWebSocket(
   ws,
   series,
-  (msg) => ({ x: Date.now(), y: JSON.parse(msg.data).value }),
+  (message) => ({ x: Date.now(), y: message.value }),   // receives the parsed JSON message
   { shift: true }
 );
 sub.unsubscribe();
@@ -1004,29 +1100,29 @@ All three return a `{ unsubscribe() }` handle.
 
 ### UpdateScheduler
 
-Batch multiple data operations into one redraw.
+Collects data operations on several series and applies them in one redraw per frame.
 
 ```js
-import { UpdateScheduler } from 'katucharts.js';
+import KatuCharts, { UpdateScheduler } from 'katucharts.js';
 
-const scheduler = new UpdateScheduler();
-
-scheduler.batch(() => {
-  scheduler.schedule([
-    { type: 'add', seriesIndex: 0, data: { x: 1, y: 10 } },
-    { type: 'add', seriesIndex: 1, data: { x: 1, y: 20 } }
-  ]);
+const chart = KatuCharts.chart('container', {
+  series: [{ name: 'A', data: [1, 2] }, { name: 'B', data: [3, 4] }]
 });
+const scheduler = new UpdateScheduler({ maxFps: 30 }, () => chart.redraw());
+
+scheduler.schedule(chart.series[0], 'addPoint', { point: { x: 2, y: 10 } });
+scheduler.schedule(chart.series[1], 'addPoint', { point: { x: 2, y: 20 } });
 ```
 
 | Method | Description |
 |--------|-------------|
-| `schedule(updates, redraw?)` | Queue updates |
-| `batch(fn)` | Run `fn` and flush once |
-| `flush()` | Force immediate flush |
-| `clear()` | Discard queued updates |
+| `schedule(series, type, payload)` | Queue an update for the next frame |
+| `flush()` | Apply the queued updates now |
+| `destroy()` | Discard queued updates and stop |
 
-`UpdateEntry.type` values: `'add'`, `'remove'`, `'update'`, `'clear'`, `'replace'`.
+Update types and their payloads: `'addPoint'` (`{ point, shift? }`), `'addPoints'`
+(`{ points, shift? }`), `'removePoint'` (`{ index }`) and `'setData'` (an array of
+`{ x, y }` points).
 
 ### CircularBuffer
 
@@ -1037,7 +1133,7 @@ import { CircularBuffer } from 'katucharts.js';
 
 const buffer = new CircularBuffer(100);
 buffer.push({ x: Date.now(), y: 42 });
-buffer.toArray(); // last 100 items
+buffer.toArray(); // last 100 items, oldest first
 ```
 
 ---
@@ -1050,7 +1146,7 @@ Charts expose an `events` bus accessible after creation. You can also pass callb
 
 ```js
 chart.events.on('point:click', (point) => console.log(point));
-chart.events.once('load', () => console.log('ready'));
+chart.events.once('chart:render', () => console.log('rendered'));
 chart.events.off('point:click');
 ```
 
@@ -1066,24 +1162,23 @@ chart.events.off('point:click');
 
 | Event | Fired when |
 |-------|-----------|
-| `load` | Chart fully initialized |
-| `redraw` | Chart redrawn |
-| `render` | Series rendered |
-| `click` | Chart background clicked |
-| `selection` | Data selection made |
-| `addSeries` | Series added dynamically |
-| `drilldown` | Point drilled into |
-| `drillup` | Drilled back up |
-| `beforePrint` | Before print dialog |
-| `afterPrint` | After print dialog |
+| `chart:render` | Chart drawn |
+| `chart:redraw` | Chart redrawn |
+| `chart:selection` | Drag selection made |
+| `chart:beforePrint` / `chart:afterPrint` | Around the print dialog |
+| `chart:afterZoom` | Zoom applied or reset |
+| `drilldown:drilldown` | Point drilled into |
+| `drilldown:drillup` | Drilled back up |
 | `point:mouseover` | Mouse enters a point |
 | `point:mouseout` | Mouse leaves a point |
 | `point:click` | Point clicked |
-| `point:select` | Point selected |
-| `point:unselect` | Point deselected |
-| `series:show` | Series shown |
-| `series:hide` | Series hidden |
-| `zoom:changed` | Zoom or pan applied |
+| `point:select` | Point selected or unselected (`selected` tells which) |
+| `series:visibilityChanged` | Series shown or hidden |
+| `series:dataChanged` | Series data changed |
+| `series:mouseenter` / `series:mouseleave` | Mouse enters / leaves a series |
+
+The chart is drawn before `KatuCharts.chart()` returns, so use the `load` callback in
+`chart.events` to run code on the first render.
 
 Callbacks in the `options` object receive `this` as context:
 
@@ -1109,27 +1204,47 @@ The `ExportModule` functions can be used directly when the built-in export butto
 ```js
 import { ExportModule } from 'katucharts.js';
 
-const svg = ExportModule.inlineStyles(chart.getSVG());
+const svg = chart.getSVG();
 
 await ExportModule.exportPNG(svg, 'chart', 2);
 await ExportModule.exportJPEG(svg, 'chart', 2, 0.9);
-await ExportModule.exportPDF(svg, 'chart', 2);   // requires jspdf
+await ExportModule.exportPDF(svg, 'chart', 2);
 ExportModule.exportSVG(svg, 'chart');
-ExportModule.exportCSV(chart.getSeries(), 'data');
+ExportModule.exportCSV([{ name: 'Sales', data: [{ x: 1, y: 10 }, { x: 2, y: 20 }] }], 'data');
 ExportModule.print(svg, 800);
 ```
 
 | Function | Description |
 |----------|-------------|
-| `inlineStyles(svgNode)` | Clone SVG and inline computed styles; returns SVG string |
+| `inlineStyles(svgNode)` | Clone an `<svg>` element and inline computed styles; returns SVG string |
 | `exportSVG(svgString, filename?)` | Download as `.svg` |
 | `exportPNG(svgString, filename?, scale?)` | Render to canvas, download `.png` |
-| `exportJPEG(svgString, filename?, scale?, quality?)` | Download `.jpg` (quality 0–1) |
-| `exportPDF(svgString, filename?, scale?)` | Download `.pdf` — requires `jspdf` |
+| `exportJPEG(svgString, filename?, scale?, quality?)` | Download `.jpeg` (quality 0–1) |
+| `exportPDF(svgString, filename?, scale?)` | Download `.pdf` (see below) |
+| `setJsPDF(jsPDF)` | Supply the `jsPDF` constructor used by `exportPDF` |
 | `exportCSV(seriesData, filename?, options?)` | Download `.csv` |
 | `getCSV(seriesData, options?)` | Return CSV as string |
 | `print(svgString, maxWidth?)` | Open print dialog |
 | `svgToCanvas(svgString, scale, bgColor?)` | Returns `Promise<HTMLCanvasElement>` |
+
+### PDF export
+
+PDF export uses [jsPDF](https://github.com/parallax/jsPDF), taken from the first of these
+that is available:
+
+1. the constructor given to `ExportModule.setJsPDF`;
+2. a `jspdf` or `jsPDF` global on the page;
+3. the installed `jspdf` package, when the bundler resolves optional imports (Vite, Rollup, esbuild);
+4. jsPDF 2.5.2 loaded from `cdn.jsdelivr.net`, pinned with a subresource integrity hash.
+
+With webpack, or when the page must not contact a CDN, pass it in explicitly:
+
+```js
+import { jsPDF } from 'jspdf';
+import { ExportModule } from 'katucharts.js';
+
+ExportModule.setJsPDF(jsPDF);
+```
 
 ---
 
@@ -1138,25 +1253,32 @@ ExportModule.print(svg, 800);
 Any module must implement `{ name: string, init(katucharts): void }`.
 
 ```js
-import { BaseSeries } from 'katucharts.js';
+import KatuCharts, { BaseSeries } from 'katucharts.js';
 
-class RidglineChart extends BaseSeries {
+class DotsChart extends BaseSeries {
   render() {
-    // use this.config, this.data, this.chart
+    const { xAxis, yAxis } = this.context;
+    this.group.selectAll('circle')
+      .data(this.data)
+      .join('circle')
+      .attr('cx', d => xAxis.getPixelForValue(d.x))
+      .attr('cy', d => yAxis.getPixelForValue(d.y))
+      .attr('r', 6)
+      .attr('fill', this.getColor());
   }
 }
 
-const RidgelineModule = {
-  name: 'ridgeline',
+const DotsModule = {
+  name: 'dots',
   init(KC) {
-    KC.ChartRegistry.registerType('ridgeline', RidglineChart);
+    KC.ChartRegistry.registerType('dots', DotsChart);
   }
 };
 
-KatuCharts.use(RidgelineModule);
+KatuCharts.use(DotsModule);
 
 KatuCharts.chart('container', {
-  series: [{ type: 'ridgeline', data: [...] }]
+  series: [{ type: 'dots', data: [3, 1, 4, 1, 5] }]
 });
 ```
 
@@ -1166,3 +1288,18 @@ KatuCharts.chart('container', {
 
 Source-available under the [KatuCharts EULA](./LICENSE).  
 Free for personal and commercial use with attribution. Paid license removes attribution requirement.
+
+Apply a paid key once, before creating any chart:
+
+```js
+KatuCharts.setLicenseKey('YOUR-LICENSE-KEY');
+```
+
+The key is checked offline and then confirmed in the background with
+`https://charts.katudv.com`, which receives the key, its id and the host name of the page.
+`KatuCharts.configureLicensing({ verifyUrl, mode, gracePeriodMs, recheckIntervalMs })`
+changes the endpoint and how unconfirmed keys are treated, and `KatuCharts.isLicensed()`
+returns the current state.
+
+The bundles include third-party code under its own licenses, listed in
+`dist/THIRD-PARTY-NOTICES.txt`.

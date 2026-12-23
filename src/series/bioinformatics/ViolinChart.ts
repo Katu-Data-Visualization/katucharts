@@ -6,9 +6,9 @@
 import { area as d3Area, curveMonotoneY } from 'd3-shape';
 import { scaleLinear } from 'd3-scale';
 import 'd3-transition';
-import { select } from 'd3-selection';
-import { BaseSeries, staggerDelay } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
+import type { InternalSeriesConfig } from '../../types/options';
+import { closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -26,14 +26,15 @@ function computeKDE(values: number[], bandwidth: number, nPoints: number): { val
   if (values.length === 0) return [];
   const min = arrayMin(values, Infinity);
   const max = arrayMax(values, -Infinity);
-  const range = max - min || 1;
+  const range = max - min || bandwidth * 6;
+  const start = max > min ? min : min - range / 2;
   // Ensure at least 2 points to avoid division by zero in step calculation
   const adjustedNPoints = Math.max(nPoints, 2);
   const step = range / (adjustedNPoints - 1);
   const result: { value: number; density: number }[] = [];
 
   for (let i = 0; i < adjustedNPoints; i++) {
-    const x = min + step * i;
+    const x = start + step * i;
     let sum = 0;
     for (const v of values) {
       sum += gaussianKernel((x - v) / bandwidth);
@@ -45,16 +46,28 @@ function computeKDE(values: number[], bandwidth: number, nPoints: number): { val
 
 function silvermanBandwidth(values: number[]): number {
   const n = values.length;
-  if (n < 2) return 1;
+  if (n < 2) return 0;
   const mean = values.reduce((s, v) => s + v, 0) / n;
   const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / (n - 1);
   const stddev = Math.sqrt(variance);
   return 1.06 * stddev * Math.pow(n, -0.2);
 }
 
+/** Identical values have no spread, so the bandwidth falls back to a sliver of their size. */
+function resolveBandwidth(configured: number | undefined, values: number[]): number {
+  if (configured !== undefined && configured > 0) return configured;
+  const automatic = silvermanBandwidth(values);
+  if (automatic > 0) return automatic;
+  return Math.max(Math.abs(values[0]) * 0.01, 1e-3);
+}
+
 export class ViolinChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
     super(config);
+  }
+
+  getPointRange(): number {
+    return this.config.pointRange || closestPointRange(this.data);
   }
 
   render(): void {
@@ -81,17 +94,13 @@ export class ViolinChart extends BaseSeries {
       if (values.length === 0) continue;
 
       const precomputedKde = d.custom?.kde;
-      let bandwidth = this.config.bandwidth ?? silvermanBandwidth(values);
-      // Guard against zero or negative bandwidth which produces NaN densities
-      if (bandwidth <= 0) {
-        bandwidth = silvermanBandwidth(values);
-      }
+      const bandwidth = resolveBandwidth(this.config.bandwidth, values);
       const kde = precomputedKde || computeKDE(values, bandwidth, resolution);
 
       const cx = xAxis.getPixelForValue(d.x ?? i) + violinOffset + violinWidth / 2;
       const fillColor = d.color || color;
 
-      const maxDensity = Math.max(...kde.map((k: any) => k.density));
+      const maxDensity = arrayMax(kde.map((k: any) => k.density), 0) || 1;
       const halfWidth = violinWidth / 2;
 
       const densityScale = scaleLinear()
@@ -156,7 +165,7 @@ export class ViolinChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(entryDur + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDur + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
@@ -194,17 +203,17 @@ export class ViolinChart extends BaseSeries {
     if (animate) {
       const midY = yAxis.getPixelForValue(median);
       box.attr('y', midY).attr('height', 0)
-        .transition().duration(dur).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(dur).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('y', yAxis.getPixelForValue(q3))
         .attr('height', Math.abs(yAxis.getPixelForValue(q1) - yAxis.getPixelForValue(q3)));
 
       medLine.attr('y1', midY).attr('y2', midY)
-        .transition().duration(dur).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(dur).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('y1', yAxis.getPixelForValue(median))
         .attr('y2', yAxis.getPixelForValue(median));
 
       stem.attr('y1', midY).attr('y2', midY)
-        .transition().duration(dur).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(dur).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('y1', yAxis.getPixelForValue(whiskerLow))
         .attr('y2', yAxis.getPixelForValue(whiskerHigh));
     } else {
@@ -248,8 +257,6 @@ export class ViolinChart extends BaseSeries {
   }
 
   private computeViolinGeometry() {
-    const { plotArea } = this.context;
-    const data = this.data;
     const totalInGroup = (this.config.grouping !== false) ? (this.context.totalSeriesOfType || 1) : 1;
     const indexInGroup = (this.config.grouping !== false) ? (this.context.indexInType || 0) : 0;
     const groupPadding = this.config.groupPadding ?? 0.2;
@@ -259,7 +266,7 @@ export class ViolinChart extends BaseSeries {
     if (this.config.pointWidth !== undefined) {
       groupWidth = this.config.pointWidth * totalInGroup * 1.5;
     } else {
-      groupWidth = Math.min(80 * totalInGroup, (plotArea.width / Math.max(data.length, 1)));
+      groupWidth = Math.min(80 * totalInGroup, pointSlotWidth(this.context, this.data, this.config.pointRange));
     }
 
     let violinWidth: number;
@@ -291,8 +298,6 @@ export class ViolinChart extends BaseSeries {
         point: d, index: i, series: this, event,
         plotX: cx, plotY: medianPx,
       });
-      d.events?.mouseOver?.call(d, event);
-      this.config.point?.events?.mouseOver?.call(d, event);
     })
     .on('mouseout', (event: MouseEvent) => {
       g.selectAll('path').interrupt('hover')
@@ -300,8 +305,6 @@ export class ViolinChart extends BaseSeries {
         .attr('fill-opacity', this.config.fillOpacity ?? 0.3);
       g.style('filter', '');
       this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-      d.events?.mouseOut?.call(d, event);
-      this.config.point?.events?.mouseOut?.call(d, event);
     })
     .on('click', (event: MouseEvent) => {
       this.firePointClick(d, i, event);

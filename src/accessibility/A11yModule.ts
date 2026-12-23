@@ -3,6 +3,23 @@ import type { AccessibilityOptions } from '../types/options';
 import type { BaseSeries } from '../series/BaseSeries';
 import { escapeHtml } from '../utils/format';
 
+/**
+ * Replaces the known `{placeholders}` in one pass, so a value that itself looks
+ * like a placeholder or a `$` replacement pattern is printed as it is.
+ */
+function fillTemplate(template: string, values: Record<string, string>): string {
+  return template.replace(/\{([\w.]+)\}/g, (match, key: string) =>
+    (Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match));
+}
+
+function isFocusVisible(el: Element | null): boolean {
+  try {
+    return !!el?.matches(':focus-visible');
+  } catch {
+    return true;
+  }
+}
+
 export class A11yModule {
   private config: AccessibilityOptions;
 
@@ -12,13 +29,22 @@ export class A11yModule {
 
   private lastSeriesCount = 0;
   private lastPointCounts: number[] = [];
+  private getSeries: () => BaseSeries[] = () => [];
+  private svg: Selection<SVGSVGElement, unknown, null, undefined> | null = null;
+  private announceTimer: ReturnType<typeof setInterval> | null = null;
+  private addedElements: Element[] = [];
 
+  /** `source` may be a function, so the module follows a chart that replaces its series. */
   apply(
     svg: Selection<SVGSVGElement, unknown, null, undefined>,
-    series: BaseSeries[],
+    source: BaseSeries[] | (() => BaseSeries[]),
     chartTitle?: string
   ): void {
     if (this.config.enabled === false) return;
+    this.destroy();
+    this.svg = svg;
+    this.getSeries = typeof source === 'function' ? source : () => source;
+    const series = this.getSeries();
 
     const verbosity = this.config.landmarkVerbosity || 'all';
 
@@ -28,29 +54,66 @@ export class A11yModule {
     }
 
     const descId = 'katucharts-desc-' + Math.random().toString(36).slice(2, 8);
-    svg.append('desc')
+    const desc = svg.append('desc')
       .attr('id', descId)
       .text(this.config.description || this.generateDescription(series, chartTitle));
+    this.addedElements.push(desc.node() as Element);
     svg.attr('aria-describedby', descId);
 
     svg.attr('tabindex', '0');
-    svg.style('outline', 'none');
+    this.setupFocusOutline(svg);
 
     this.renderScreenReaderSections(svg, series, chartTitle);
     this.applyLandmarks(svg, series, verbosity);
 
     if (this.config.keyboardNavigation?.enabled !== false) {
-      this.setupKeyboardNav(svg, series);
+      this.setupKeyboardNav(svg);
     }
 
     if (this.config.announceNewData?.enabled) {
-      this.setupAnnounceNewData(series);
+      this.setupAnnounceNewData();
     }
   }
 
-  private setupAnnounceNewData(series: BaseSeries[]): void {
+  /** Describes the series groups again after a redraw created new ones. */
+  refresh(): void {
+    if (this.svg) this.applyLandmarks(this.svg, this.getSeries(), this.config.landmarkVerbosity || 'all');
+  }
+
+  destroy(): void {
+    if (this.announceTimer !== null) clearInterval(this.announceTimer);
+    this.announceTimer = null;
+    this.addedElements.forEach(el => el.remove());
+    this.addedElements = [];
+    this.svg?.on('keydown.a11y focus.a11y blur.a11y', null);
+    this.svg = null;
+    this.getSeries = () => [];
+  }
+
+  /** The outline shows on keyboard focus only. It is set inline because a chart may live in a shadow root. */
+  private setupFocusOutline(svg: Selection<SVGSVGElement, unknown, null, undefined>): void {
+    const border = this.config.keyboardNavigation?.focusBorder;
+    svg.style('outline', 'none');
+    if (border?.enabled === false) return;
+    const color = (border?.style?.color as string) ?? '#334eff';
+    const width = border?.style?.lineWidth ?? 2;
+    svg
+      .on('focus.a11y', () => {
+        if (!isFocusVisible(svg.node())) return;
+        svg.style('outline', `${width}px solid ${color}`).style('outline-offset', `-${width}px`);
+      })
+      .on('blur.a11y', () => this.hideFocusOutline());
+  }
+
+  /** Also called before an export, which copies the inline styles of a chart that may have focus. */
+  hideFocusOutline(): void {
+    this.svg?.style('outline', 'none').style('outline-offset', null);
+  }
+
+  private setupAnnounceNewData(): void {
     const minInterval = this.config.announceNewData?.minAnnounceInterval ?? 5000;
     let lastAnnounce = 0;
+    let series = this.getSeries();
 
     this.lastSeriesCount = series.length;
     this.lastPointCounts = series.map(s => s.data.length);
@@ -59,6 +122,7 @@ export class A11yModule {
       const now = Date.now();
       if (now - lastAnnounce < minInterval) return;
 
+      series = this.getSeries();
       let changed = false;
       let message = '';
 
@@ -86,7 +150,7 @@ export class A11yModule {
       }
     };
 
-    setInterval(check, Math.max(1000, minInterval / 2));
+    this.announceTimer = setInterval(check, Math.max(1000, minInterval / 2));
   }
 
   private renderScreenReaderSections(
@@ -103,6 +167,7 @@ export class A11yModule {
         this.formatSectionTemplate(srSection.beforeChartFormat, series, title)
       );
       container.insertBefore(before, svg.node());
+      this.addedElements.push(before);
     }
 
     if (srSection?.afterChartFormat) {
@@ -110,6 +175,7 @@ export class A11yModule {
         this.formatSectionTemplate(srSection.afterChartFormat, series, title)
       );
       container.appendChild(after);
+      this.addedElements.push(after);
     }
   }
 
@@ -133,10 +199,11 @@ export class A11yModule {
    * crafted series name or title cannot inject markup.
    */
   private formatSectionTemplate(template: string, series: BaseSeries[], title?: string): string {
-    return template
-      .replace('{chartTitle}', escapeHtml(title || 'Chart'))
-      .replace('{numSeries}', String(series.length))
-      .replace('{seriesList}', series.map(s => escapeHtml(s.config.name || 'Series')).join(', '));
+    return fillTemplate(template, {
+      chartTitle: escapeHtml(title || 'Chart'),
+      numSeries: String(series.length),
+      seriesList: series.map(s => escapeHtml(s.config.name || 'Series')).join(', '),
+    });
   }
 
   private applyLandmarks(
@@ -164,7 +231,7 @@ export class A11yModule {
         const name = s.config.name || `Series ${i + 1}`;
         const descFormat = seriesConfig?.descriptionFormat;
         const desc = descFormat
-          ? descFormat.replace('{name}', name).replace('{index}', String(i))
+          ? fillTemplate(descFormat, { name, index: String(i) })
           : `${name}, ${s.data.length} data points`;
 
         groupNode.attr('role', 'region')
@@ -188,13 +255,15 @@ export class A11yModule {
   }
 
   private setupKeyboardNav(
-    svg: Selection<SVGSVGElement, unknown, null, undefined>,
-    series: BaseSeries[]
+    svg: Selection<SVGSVGElement, unknown, null, undefined>
   ): void {
     let currentSeries = 0;
-    let currentPoint = 0;
+    /** Before the first point, so the first arrow announces point 1. */
+    let currentPoint = -1;
 
-    svg.on('keydown', (event: KeyboardEvent) => {
+    svg.on('keydown.a11y', (event: KeyboardEvent) => {
+      const series = this.getSeries();
+      currentSeries = Math.min(currentSeries, Math.max(series.length - 1, 0));
       const s = series[currentSeries];
       if (!s) return;
 
@@ -212,18 +281,19 @@ export class A11yModule {
         case 'ArrowUp':
           event.preventDefault();
           currentSeries = Math.max(currentSeries - 1, 0);
-          currentPoint = 0;
+          currentPoint = -1;
           this.announceSeries(series[currentSeries]);
           break;
         case 'ArrowDown':
           event.preventDefault();
           currentSeries = Math.min(currentSeries + 1, series.length - 1);
-          currentPoint = 0;
+          currentPoint = -1;
           this.announceSeries(series[currentSeries]);
           break;
         case 'Enter':
         case ' ':
           event.preventDefault();
+          currentPoint = Math.max(currentPoint, 0);
           this.announcePoint(s, currentPoint);
           break;
       }
@@ -239,14 +309,15 @@ export class A11yModule {
     if (this.config.point?.descriptionFormatter) {
       text = this.config.point.descriptionFormatter(point);
     } else if (this.config.point?.valueDescriptionFormat) {
-      text = this.config.point.valueDescriptionFormat
-        .replace('{index}', String(index + 1))
-        .replace('{value}', String(point.y ?? ''))
-        .replace('{xDescription}', point.name || String(point.x ?? ''))
-        .replace('{point.name}', point.name || '')
-        .replace('{point.y}', String(point.y ?? ''))
-        .replace('{point.x}', String(point.x ?? ''))
-        .replace('{series.name}', series.config.name || 'Series');
+      text = fillTemplate(this.config.point.valueDescriptionFormat, {
+        index: String(index + 1),
+        value: String(point.y ?? ''),
+        xDescription: point.name || String(point.x ?? ''),
+        'point.name': point.name || '',
+        'point.y': String(point.y ?? ''),
+        'point.x': String(point.x ?? ''),
+        'series.name': series.config.name || 'Series',
+      });
     } else {
       text = `${series.config.name || 'Series'}, point ${index + 1}: ` +
         `${point.name ? point.name + ', ' : ''}value ${point.y}`;

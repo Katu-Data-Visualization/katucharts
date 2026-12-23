@@ -1,9 +1,12 @@
-import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
+import { correctFloat } from '../../utils/math';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
 import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { MarkHighlight } from './markHighlight';
+import { clipToRange, isOutsideRange } from './rangeClip';
+import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -24,6 +27,16 @@ export interface CandleStyleContext {
   downColor: string;
   upLineColor: string;
   downLineColor: string;
+}
+
+/** A point with no price at all: a gap, not a candle at 0. */
+function isGap(d: any): boolean {
+  return (d.y ?? d.open ?? d.close) == null;
+}
+
+/** Tooltip anchor of a mark; an inverted chart swaps the axes. */
+function plotPosition(along: number, across: number, inverted?: boolean): { plotX: number; plotY: number } {
+  return inverted ? { plotX: across, plotY: along } : { plotX: along, plotY: across };
 }
 
 export class CandlestickChart extends BaseSeries {
@@ -49,19 +62,19 @@ export class CandlestickChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const animate = this.context.animate;
     const rawData = this.data;
     const data = this.applyDataGrouping(rawData);
 
-    const pointRange = this.config.pointRange;
     const groupPadding = this.config.groupPadding ?? 0.2;
     const pointPadding = this.config.pointPadding ?? 0.1;
     const totalPadding = groupPadding + pointPadding;
     const maxPointWidth = this.config.maxPointWidth ?? Infinity;
-    const computedWidth = pointRange
-      ? Math.max(1, Math.min(maxPointWidth, (plotArea.width / Math.max(1, (xAxis as any).domain?.[1] - (xAxis as any).domain?.[0] || data.length)) * pointRange * (1 - totalPadding)))
-      : Math.max(1, Math.min(maxPointWidth, (plotArea.width / data.length) * (1 - totalPadding)));
+    /** Grouped candles stand further apart than the raw points the axis knows about. */
+    const pointRange = this.config.pointRange || (data !== rawData ? closestPointRange(data) : undefined);
+    const slotWidth = pointSlotWidth(this.context, data, pointRange);
+    const computedWidth = Math.max(1, Math.min(maxPointWidth, slotWidth * (1 - totalPadding)));
     const barWidth = this.config.pointWidth ?? computedWidth;
 
     const downColor = this.config.color || '#f45b5b';
@@ -74,11 +87,12 @@ export class CandlestickChart extends BaseSeries {
     const selectColor = this.config.states?.select?.color;
     const selectBorderColor = this.config.states?.select?.borderColor;
 
-    const candles: any[] = [];
+    const highlight = new MarkHighlight(this.group, 'candlestick');
+    clipToRange([highlight.marks, highlight.overlay], this.group, this.context, this.config);
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
-      if (d.y === null && d.open === undefined) continue;
+      if (isGap(d)) continue;
 
       const open = d.open ?? d.y ?? 0;
       const high = d.high ?? open;
@@ -93,10 +107,10 @@ export class CandlestickChart extends BaseSeries {
       const bodyColor = style.fill;
       const lineColor = style.stroke;
 
-      const g = this.group.append('g')
+      const g = highlight.marks.append('g')
         .attr('class', this.getCandleClass())
+        .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .style('cursor', this.config.cursor || 'pointer');
-      candles.push(g);
 
       const wick = g.append('line')
         .attr('x1', cx).attr('x2', cx)
@@ -105,7 +119,7 @@ export class CandlestickChart extends BaseSeries {
 
       const bodyTop = isUp ? close : open;
       const bodyBottom = isUp ? open : close;
-      const bodyY = yAxis.getPixelForValue(bodyTop);
+      const bodyY = Math.min(yAxis.getPixelForValue(bodyTop), yAxis.getPixelForValue(bodyBottom));
       const bodyH = Math.max(1, Math.abs(yAxis.getPixelForValue(bodyBottom) - yAxis.getPixelForValue(bodyTop)));
 
       const rect = g.append('rect')
@@ -134,39 +148,27 @@ export class CandlestickChart extends BaseSeries {
       if (this.config.enableMouseTracking !== false) {
         g.on('mouseover', (event: MouseEvent) => {
           const hoverWidthPlus = this.config.states?.hover?.lineWidthPlus ?? 2;
-          g.select('rect').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
+          const copy = highlight.show(g, inactiveOpacity)
+            .style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))');
+          copy.select('rect').attr('y', bodyY).attr('height', bodyH)
+            .transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('x', cx - barWidth * 0.7)
             .attr('width', barWidth * 1.4);
-          g.select('line').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
+          copy.select('line').attr('y1', yAxis.getPixelForValue(high)).attr('y2', yAxis.getPixelForValue(low))
+            .transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('stroke-width', candleLineWidth + hoverWidthPlus);
-          g.style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))');
-          candles.forEach(c => c.interrupt('highlight'));
-          candles.forEach(c => c.attr('opacity', 1));
-          candles.forEach((c, j) => {
-            if (j !== i) c.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', inactiveOpacity);
-          });
 
           this.context.events.emit('point:mouseover', {
             point: { ...d, open, high, low, close },
             index: i, series: this, event,
-            plotX: cx, plotY: yAxis.getPixelForValue((high + low) / 2),
+            ...plotPosition(cx, yAxis.getPixelForValue((high + low) / 2), inverted),
           });
-          d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
-          g.select('rect').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('x', cx - barWidth / 2)
-            .attr('width', barWidth);
-          g.select('line').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('stroke-width', candleLineWidth);
-          g.style('filter', '');
-          candles.forEach(c => c.interrupt('highlight'));
-          candles.forEach(c => c.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1));
-
+          highlight.hide();
           this.context.events.emit('point:mouseout', {
             point: d, index: i, series: this, event,
           });
-          d.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent) => {
           if (!this.firePointClick(d, i, event)) return;
@@ -194,15 +196,17 @@ export class CandlestickChart extends BaseSeries {
 
   private renderCandlestickLabels(data: any[], xAxis: any, yAxis: any): void {
     const dlCfg = this.config.dataLabels;
+    const { inverted } = this.context;
     if (!dlCfg?.enabled) return;
 
     const fontSize = (dlCfg.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const fontColor = dlCfg.color || (dlCfg.style?.color as string) || DEFAULT_CHART_TEXT_COLOR;
 
     data.forEach((d: any, i: number) => {
-      if (d.y === null && d.open === undefined) return;
+      if (isGap(d)) return;
       const high = d.high ?? d.open ?? d.y ?? 0;
       const cx = xAxis.getPixelForValue(d.x ?? i);
+      if (isOutsideRange(cx, this.context, this.config)) return;
       const topY = yAxis.getPixelForValue(high);
 
       let text: string;
@@ -216,14 +220,16 @@ export class CandlestickChart extends BaseSeries {
           point: d, series: { name: this.config.name }, x: d.x, y: d.y,
         }));
       } else {
-        text = String(d.close ?? d.y ?? '');
+        const value = d.close ?? d.y ?? '';
+        text = String(typeof value === 'number' ? correctFloat(value) : value);
       }
 
       this.group.append('text')
         .attr('class', 'katucharts-candlestick-label')
-        .attr('x', cx + (dlCfg.x ?? 0))
-        .attr('y', topY - 6 + (dlCfg.y ?? 0))
-        .attr('text-anchor', 'middle')
+        .attr('x', (inverted ? topY + 6 : cx) + (dlCfg.x ?? 0))
+        .attr('y', (inverted ? cx : topY - 6) + (dlCfg.y ?? 0))
+        .attr('text-anchor', inverted ? 'start' : 'middle')
+        .attr('dominant-baseline', inverted ? 'central' : null)
         .attr('font-size', fontSize)
         .attr('fill', fontColor)
         .style('pointer-events', 'none')
@@ -273,12 +279,16 @@ export class CandlestickChart extends BaseSeries {
     return grouped;
   }
 
+  getPointRange(): number | undefined {
+    return this.config.pointRange || closestPointRange(this.data);
+  }
+
   getDataExtents() {
     let xMin = Infinity, xMax = -Infinity;
     let yMin = Infinity, yMax = -Infinity;
     const data = this.applyDataGrouping(this.data);
     for (const d of data) {
-      if (d.y === null && d.open === undefined) continue;
+      if (isGap(d)) continue;
       const x = d.x ?? 0;
       xMin = Math.min(xMin, x);
       xMax = Math.max(xMax, x);
@@ -297,19 +307,20 @@ export class OHLCChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const animate = this.context.animate;
     const data = this.data;
-    const tickWidth = Math.max(2, Math.min(10, (plotArea.width / data.length) * 0.3));
+    const tickWidth = Math.max(2, Math.min(10, pointSlotWidth(this.context, data, this.config.pointRange) * 0.3));
     const downColor = this.config.color || '#f45b5b';
     const upColor = this.config.upColor || '#2f7ed8';
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
-    const ohlcGroups: any[] = [];
+    const highlight = new MarkHighlight(this.group, 'ohlc');
+    clipToRange([highlight.marks, highlight.overlay], this.group, this.context, this.config);
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
-      if (d.y === null && d.open === undefined) continue;
+      if (isGap(d)) continue;
 
       const open = d.open ?? d.y ?? 0;
       const high = d.high ?? open;
@@ -318,10 +329,10 @@ export class OHLCChart extends BaseSeries {
       const cx = xAxis.getPixelForValue(d.x ?? i);
       const color = close >= open ? upColor : downColor;
 
-      const g = this.group.append('g')
+      const g = highlight.marks.append('g')
         .attr('class', 'katucharts-ohlc')
+        .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .style('cursor', this.config.cursor || 'pointer');
-      ohlcGroups.push(g);
 
       if (animate) {
         g.attr('opacity', 0)
@@ -350,31 +361,19 @@ export class OHLCChart extends BaseSeries {
 
       if (this.config.enableMouseTracking !== false) {
         g.on('mouseover', (event: MouseEvent) => {
-          g.selectAll('line').interrupt('hover')
-            .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
+          highlight.show(g, inactiveOpacity)
+            .style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))')
+            .selectAll('line').transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('stroke-width', 3);
-          g.style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))');
-          ohlcGroups.forEach(o => o.interrupt('highlight'));
-          ohlcGroups.forEach(o => o.attr('opacity', 1));
-          ohlcGroups.forEach((o, j) => {
-            if (j !== i) o.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', inactiveOpacity);
-          });
           this.context.events.emit('point:mouseover', {
             point: { ...d, open, high, low, close },
             index: i, series: this, event,
-            plotX: cx, plotY: yAxis.getPixelForValue((high + low) / 2),
+            ...plotPosition(cx, yAxis.getPixelForValue((high + low) / 2), inverted),
           });
-          d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
-          g.selectAll('line').interrupt('hover')
-            .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('stroke-width', 1.5);
-          g.style('filter', '');
-          ohlcGroups.forEach(o => o.interrupt('highlight'));
-          ohlcGroups.forEach(o => o.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1));
+          highlight.hide();
           this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-          d.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent) => {
           this.firePointClick(d, i, event);
@@ -383,11 +382,15 @@ export class OHLCChart extends BaseSeries {
     }
   }
 
+  getPointRange(): number | undefined {
+    return this.config.pointRange || closestPointRange(this.data);
+  }
+
   getDataExtents() {
     let xMin = Infinity, xMax = -Infinity;
     let yMin = Infinity, yMax = -Infinity;
     for (const d of this.data) {
-      if (d.y === null && d.open === undefined) continue;
+      if (isGap(d)) continue;
       const x = d.x ?? 0;
       xMin = Math.min(xMin, x);
       xMax = Math.max(xMax, x);

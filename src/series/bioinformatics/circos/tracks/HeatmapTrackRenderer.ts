@@ -7,7 +7,7 @@ import { arc as d3Arc } from 'd3-shape';
 import { scaleSequential } from 'd3-scale';
 import type { CircosTrack, TrackRenderOptions } from '../CircosTypes';
 import type { CircosLayoutEngine } from '../CircosLayoutEngine';
-import { safeMinMax, parseColor } from '../CircosLayoutEngine';
+import { safeMinMax } from '../CircosLayoutEngine';
 import { getColorInterpolator } from '../CircosColorScales';
 
 export function renderHeatmapTrack(

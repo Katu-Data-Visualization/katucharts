@@ -8,6 +8,7 @@
 interface StackKeyConfig {
   _internalType: string;
   stack?: string | number;
+  _yAxisIndex?: number;
 }
 
 interface StackPoint {
@@ -16,11 +17,42 @@ interface StackPoint {
 }
 
 /**
- * Identity of a stack group: series of the same internal type and `stack` name
- * accumulate together.
+ * Identity of a stack group: series of the same internal type, `stack` name and
+ * y axis accumulate together.
  */
 export function stackKey(cfg: StackKeyConfig): string {
-  return `${cfg._internalType}__${cfg.stack ?? '_default'}`;
+  return `${cfg._internalType}__${cfg.stack ?? '_default'}__${cfg._yAxisIndex ?? 0}`;
+}
+
+export interface GroupSlot {
+  /** Series, or stacks of series, drawn side by side at each x value. */
+  count: number;
+  /** Place of this series (or of its stack) among them. */
+  index: number;
+}
+
+/**
+ * Side-by-side placement of the series of each type: a stack takes one slot
+ * whatever its number of series, while hidden series and those with `grouping:
+ * false` take none. `panes` tells apart y axes that do not share the same strip
+ * of the plot, whose series never meet.
+ */
+export function groupSlots(
+  configs: ReadonlyArray<StackKeyConfig & { stacking?: unknown; grouping?: boolean }>,
+  visible: ReadonlyArray<boolean>,
+  panes: ReadonlyArray<string>
+): GroupSlot[] {
+  const groups = new Map<string, Map<string, number>>();
+  const placed = configs.map((cfg, i) => {
+    if (!visible[i] || cfg.grouping === false) return null;
+    const groupKey = `${cfg._internalType}__${panes[i]}`;
+    const slots = groups.get(groupKey) ?? new Map<string, number>();
+    groups.set(groupKey, slots);
+    const slotKey = cfg.stacking ? stackKey(cfg) : `series__${i}`;
+    if (!slots.has(slotKey)) slots.set(slotKey, slots.size);
+    return { slots, index: slots.get(slotKey)! };
+  });
+  return placed.map(p => (p ? { count: p.slots.size, index: p.index } : { count: 1, index: 0 }));
 }
 
 /**

@@ -5,48 +5,48 @@
 import type {
   InternalColumnDef, ProcessedRow, ProcessedResult,
   GroupingOptions, MasterDetailOptions,
-  TreeDataOptions, VirtualScrollOptions, SelectionMode, DataTableLangOptions,
+  TreeDataOptions, DataTableLangOptions,
 } from '../../types/datatable-options';
 import type { TableTheme } from '../themes/TableTheme';
 import type { EventBus } from '../../core/EventBus';
 import type { TableApi, TableHost } from '../api/TableApi';
 import { CellRenderer } from './CellRenderer';
 import { HeaderRenderer } from './HeaderRenderer';
+import type { VirtualLayout } from './VirtualLayout';
 import { throttle } from '../../utils/throttle';
 
-interface RenderOptions {
+interface UpdateOptions {
+  selectionCheckbox: boolean;
+  grouping?: GroupingOptions;
+  masterDetail?: MasterDetailOptions;
+  treeData?: TreeDataOptions;
+  /** Set when the body scrolls virtually; owns the position of every row. */
+  virtual?: VirtualLayout | null;
+  isSelected: (record: any) => boolean;
+  noDataText: string;
+  api?: TableApi | null;
+  host?: TableHost | null;
+}
+
+interface RenderOptions extends UpdateOptions {
   height?: number | string;
   sortingEnabled: boolean;
   filteringEnabled: boolean;
   filterPosition: string;
   resizingEnabled: boolean;
-  selectionMode: SelectionMode;
-  selectionCheckbox: boolean;
-  grouping?: GroupingOptions;
-  masterDetail?: MasterDetailOptions;
-  treeData?: TreeDataOptions;
-  virtualScroll?: VirtualScrollOptions;
+  selectAll: boolean;
   headerGroups?: any[];
-  selectedIndices: Set<number>;
-  noDataText: string;
   loadingText: string;
-  api?: TableApi | null;
-  host?: TableHost | null;
   bodyClass?: string;
   tableClass?: string;
 }
 
-interface UpdateOptions {
-  selectionMode: SelectionMode;
-  selectionCheckbox: boolean;
-  grouping?: GroupingOptions;
-  masterDetail?: MasterDetailOptions;
-  treeData?: TreeDataOptions;
-  selectedIndices: Set<number>;
-  noDataText: string;
-  api?: TableApi | null;
-  host?: TableHost | null;
+interface RenderedRow {
+  tr: HTMLTableRowElement;
+  detail: HTMLTableRowElement | null;
 }
+
+const CHECKBOX_WIDTH = 44;
 
 export class TableRenderer {
   private theme: TableTheme;
@@ -66,11 +66,10 @@ export class TableRenderer {
   private spacer: HTMLDivElement | null = null;
   private loadingOverlay: HTMLDivElement | null = null;
 
-  private currentRows: ProcessedRow[] = [];
-  private virtualEnabled = false;
-  private virtualRowHeight = 44;
-  private virtualOverscan = 10;
-  private totalRows = 0;
+  private rendered = new Map<ProcessedRow, RenderedRow>();
+  private columns: InternalColumnDef[] = [];
+  private options: UpdateOptions | null = null;
+  private startIndex = 0;
 
   constructor(
     theme: TableTheme,
@@ -91,6 +90,10 @@ export class TableRenderer {
     this.headerRenderer.setLang(lang);
   }
 
+  setFormatters(formatters: Record<string, (value: any) => string>): void {
+    this.cellRenderer.updateFormatters(formatters);
+  }
+
   render(parent: HTMLElement, columns: InternalColumnDef[], result: ProcessedResult, options: RenderOptions): void {
     this.cleanup();
     this.cellRenderer.setApi(options.api ?? null, options.host ?? null);
@@ -98,19 +101,10 @@ export class TableRenderer {
     this.tableContainer = document.createElement('div');
     this.tableContainer.className = 'katucharts-dt-table-container';
 
-    this.virtualEnabled = options.virtualScroll?.enabled === true ||
-      (options.virtualScroll?.threshold != null && result.totalFiltered >= options.virtualScroll.threshold);
-    this.virtualRowHeight = options.virtualScroll?.rowHeight ?? this.theme.rowHeight;
-    this.virtualOverscan = options.virtualScroll?.overscan ?? 10;
-    this.totalRows = result.totalFiltered;
-
-    /**
-     * Table is sized to its columns (content width) rather than stretched to fill,
-     * so short columns don't leave huge gaps and the selection column can't push
-     * the total past the container into overflow.
-     */
-    const tableWidth = (options.selectionCheckbox ? 44 : 0)
-      + columns.filter(c => c._visible).reduce((s, c) => s + c._computedWidth, 0);
+    this.columns = columns;
+    this.options = options;
+    const virtual = options.virtual;
+    const tableWidth = this.tableWidth();
 
     this.headerScrollContainer = document.createElement('div');
     this.headerScrollContainer.className = 'katucharts-dt-header-scroll';
@@ -128,6 +122,7 @@ export class TableRenderer {
       filterPosition: options.filterPosition,
       resizingEnabled: options.resizingEnabled,
       selectionCheckbox: options.selectionCheckbox,
+      selectAll: options.selectAll,
       headerGroups: options.headerGroups,
       api: options.api,
       host: options.host,
@@ -145,9 +140,9 @@ export class TableRenderer {
         typeof options.height === 'number' ? `${options.height}px` : options.height;
     }
 
-    if (this.virtualEnabled) {
+    if (virtual) {
+      this.bodyScrollContainer.classList.add('katucharts-dt-virtual');
       this.spacer = document.createElement('div');
-      this.spacer.style.height = `${this.totalRows * this.virtualRowHeight}px`;
       this.spacer.style.width = `${tableWidth}px`;
       this.spacer.style.position = 'relative';
       this.bodyScrollContainer.appendChild(this.spacer);
@@ -158,7 +153,7 @@ export class TableRenderer {
     if (options.tableClass) this.bodyTable.className = options.tableClass;
     if (this.theme.userTableStyle) Object.assign(this.bodyTable.style, this.theme.userTableStyle);
 
-    if (this.virtualEnabled) {
+    if (virtual) {
       this.bodyTable.style.position = 'absolute';
       this.bodyTable.style.top = '0';
       this.bodyTable.style.left = '0';
@@ -168,36 +163,43 @@ export class TableRenderer {
     this.bodyTable.appendChild(this.colgroup);
 
     this.tbody = document.createElement('tbody');
-    if (result.rows.length === 0) this.renderNoData(options.noDataText, columns, options);
-    else this.renderRows(result.rows, columns, options);
     this.bodyTable.appendChild(this.tbody);
+    this.fillBody(result);
 
-    if (this.virtualEnabled && this.spacer) this.spacer.appendChild(this.bodyTable);
-    else this.bodyScrollContainer.appendChild(this.bodyTable);
+    (this.spacer ?? this.bodyScrollContainer).appendChild(this.bodyTable);
 
     this.tableContainer.appendChild(this.bodyScrollContainer);
 
     /**
      * Keep the header horizontally aligned with the scrolled body.
      */
-    this.bodyScrollContainer.addEventListener('scroll', () => {
-      if (this.headerScrollContainer) {
-        this.headerScrollContainer.scrollLeft = this.bodyScrollContainer!.scrollLeft;
-      }
-      this.events.emit('scroll', {
-        scrollTop: this.bodyScrollContainer!.scrollTop,
-        scrollLeft: this.bodyScrollContainer!.scrollLeft,
+    const scroller = this.bodyScrollContainer;
+    scroller.addEventListener('scroll', () => {
+      if (this.headerScrollContainer) this.headerScrollContainer.scrollLeft = scroller.scrollLeft;
+      this.events.emit('scroll', { scrollTop: scroller.scrollTop, scrollLeft: scroller.scrollLeft });
+    });
+
+    /**
+     * The browser scrolls the header to a focused cell that was out of view,
+     * before or after the event; the body follows once that has happened. A body
+     * with a vertical scrollbar reaches a little further than the header.
+     */
+    const header = this.headerScrollContainer;
+    header.addEventListener('focusin', () => {
+      requestAnimationFrame(() => {
+        const aligned = Math.min(scroller.scrollLeft, header.scrollWidth - header.clientWidth);
+        if (Math.abs(header.scrollLeft - aligned) > 1) scroller.scrollLeft = header.scrollLeft;
       });
     });
 
-    if (this.virtualEnabled) {
-      const throttledScroll = throttle(() => {
+    if (virtual) {
+      scroller.addEventListener('scroll', throttle(() => {
+        if (this.bodyScrollContainer !== scroller) return;
         this.events.emit('virtual:scroll', {
-          scrollTop: this.bodyScrollContainer!.scrollTop,
-          viewportHeight: this.bodyScrollContainer!.clientHeight,
+          scrollTop: scroller.scrollTop,
+          viewportHeight: scroller.clientHeight,
         });
-      }, 16);
-      this.bodyScrollContainer.addEventListener('scroll', throttledScroll);
+      }, 16));
     }
 
     this.loadingOverlay = document.createElement('div');
@@ -207,139 +209,300 @@ export class TableRenderer {
     this.tableContainer.appendChild(this.loadingOverlay);
 
     parent.appendChild(this.tableContainer);
-    this.currentRows = result.rows;
+    this.placeVirtualRows();
   }
 
+  /** Redraw every row. */
   updateRows(result: ProcessedResult, columns: InternalColumnDef[], options: UpdateOptions): void {
     if (!this.tbody) return;
     this.cellRenderer.setApi(options.api ?? null, options.host ?? null);
-    this.tbody.innerHTML = '';
-    this.totalRows = result.totalFiltered;
-
-    if (this.virtualEnabled && this.spacer) {
-      this.spacer.style.height = `${this.totalRows * this.virtualRowHeight}px`;
-    }
-
-    if (result.rows.length === 0) this.renderNoData(options.noDataText, columns, options);
-    else this.renderRows(result.rows, columns, options);
-
-    this.currentRows = result.rows;
+    this.columns = columns;
+    this.options = options;
+    this.fillBody(result);
+    this.placeVirtualRows();
   }
 
-  private renderRows(
-    rows: ProcessedRow[],
-    columns: InternalColumnDef[],
-    options: {
-      selectionMode: SelectionMode;
-      selectionCheckbox: boolean;
-      grouping?: GroupingOptions;
-      masterDetail?: MasterDetailOptions;
-      treeData?: TreeDataOptions;
-      selectedIndices: Set<number>;
-    }
-  ): void {
-    const visibleCols = columns.filter(c => c._visible);
+  /**
+   * Move the virtual window, keeping the rows that stay in it: rebuilding them
+   * would drop the focus, an open editor and the hover state on every scroll.
+   */
+  updateWindow(result: ProcessedResult): void {
+    if (!this.tbody || !result.rows.length) return;
+    const keep = new Set(result.rows);
+    const focused = this.tbody.ownerDocument.activeElement;
 
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-
-      if (row._type === 'group-header') {
-        this.renderGroupHeader(row, visibleCols.length, options);
-        continue;
+    for (const [row, { tr, detail }] of this.rendered) {
+      if (keep.has(row)) continue;
+      if (focused && (tr.contains(focused) || detail?.contains(focused))) {
+        this.bodyScrollContainer!.tabIndex = -1;
+        this.bodyScrollContainer!.focus({ preventScroll: true });
       }
+      tr.remove();
+      detail?.remove();
+      this.rendered.delete(row);
+    }
+
+    this.startIndex = result.startIndex;
+    let next: ChildNode | null = this.tbody.firstChild;
+    for (const [i, row] of result.rows.entries()) {
+      const existing = this.rendered.get(row);
+      if (existing) next = (existing.detail ?? existing.tr).nextSibling;
+      else this.insertRow(row, i, next);
+    }
+    this.placeVirtualRows();
+  }
+
+  /** Reflect the selection on the rows in place, so the elements being clicked survive. */
+  updateSelection(): void {
+    const isSelected = this.options?.isSelected;
+    if (!isSelected) return;
+    let i = -1;
+    for (const [row, { tr }] of this.rendered) {
+      i++;
       if (row._type !== 'data') continue;
-
-      const tr = document.createElement('tr');
-      tr.className = 'katucharts-dt-row';
-      const isSelected = options.selectedIndices.has(row._originalIndex);
-      if (isSelected) tr.classList.add('is-selected');
-      if (this.virtualEnabled) tr.style.height = `${this.virtualRowHeight}px`;
-
-      const userRowStyle = this.theme.rowStyle({ row: row._data, rowIndex: row._originalIndex });
-      if (userRowStyle) Object.assign(tr.style, userRowStyle);
-
-      tr.addEventListener('mouseenter', () =>
-        this.events.emit('row:mouseenter', { row: row._data, rowIndex: row._originalIndex }));
-      tr.addEventListener('mouseleave', () =>
-        this.events.emit('row:mouseleave', { row: row._data, rowIndex: row._originalIndex }));
-
-      if (options.selectionCheckbox && options.selectionMode !== 'none') {
-        const td = document.createElement('td');
-        td.className = 'katucharts-dt-td katucharts-dt-checkbox-cell';
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.className = 'katucharts-dt-checkbox';
-        checkbox.checked = isSelected;
-        checkbox.setAttribute('aria-label', this.lang.selectRow ?? 'Select row');
-        checkbox.addEventListener('click', (e) => e.stopPropagation());
-        checkbox.addEventListener('change', () => {
-          this.events.emit('selection:checkbox', {
-            rowIndex: row._originalIndex, row: row._data, checked: checkbox.checked,
-          });
-        });
-        td.appendChild(checkbox);
-        tr.appendChild(td);
-      }
-
-      const firstCellIndent = (options.treeData?.enabled && row._depth > 0)
-        ? row._depth * (options.treeData.indent ?? 20) : 0;
-
-      for (let j = 0; j < visibleCols.length; j++) {
-        const col = visibleCols[j];
-        const value = this.cellRenderer.resolveValue(row._data, col);
-        const td = this.cellRenderer.createCell(tr, value, row, col, i);
-
-        if (j === 0 && firstCellIndent > 0) td.style.paddingLeft = `${firstCellIndent + 16}px`;
-
-        if (j === 0 && options.treeData?.enabled && row._expanded !== undefined) {
-          const toggle = document.createElement('span');
-          toggle.textContent = row._expanded ? '▼ ' : '▶ ';
-          toggle.style.cursor = 'pointer';
-          toggle.style.marginRight = '4px';
-          toggle.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.events.emit('tree:toggle', { rowIndex: row._originalIndex, expanded: !row._expanded });
-          });
-          td.insertBefore(toggle, td.firstChild);
-        }
-
-        td.addEventListener('click', (e) => {
-          this.events.emit('cell:click', {
-            value, row: row._data, column: col, rowIndex: row._originalIndex, colIndex: j, originalEvent: e,
-          });
-        });
-        td.addEventListener('dblclick', (e) => {
-          this.events.emit('cell:dblclick', {
-            value, row: row._data, column: col, rowIndex: row._originalIndex, colIndex: j, originalEvent: e, td,
-          });
-        });
-      }
-
-      tr.addEventListener('click', (e) =>
-        this.events.emit('row:click', { row: row._data, rowIndex: row._originalIndex, originalEvent: e }));
-      tr.addEventListener('dblclick', (e) =>
-        this.events.emit('row:dblclick', { row: row._data, rowIndex: row._originalIndex, originalEvent: e }));
-      tr.addEventListener('contextmenu', (e) =>
-        this.events.emit('row:contextmenu', { row: row._data, rowIndex: row._originalIndex, originalEvent: e }));
-
-      tr.setAttribute('data-row-index', String(row._originalIndex));
-      this.tbody!.appendChild(tr);
-
-      if (options.masterDetail?.enabled && row._expanded) {
-        this.renderDetailRow(row, visibleCols.length + (options.selectionCheckbox ? 1 : 0), options.masterDetail);
-      }
+      const selected = isSelected(row._data);
+      if (tr.classList.contains('is-selected') === selected) continue;
+      tr.classList.toggle('is-selected', selected);
+      const checkbox = tr.querySelector<HTMLInputElement>(':scope > .katucharts-dt-checkbox-cell > input');
+      if (checkbox) checkbox.checked = selected;
+      this.refreshSelectionCells(row, tr, i);
     }
   }
 
-  private renderGroupHeader(
-    row: ProcessedRow,
-    colSpan: number,
-    options: { grouping?: GroupingOptions; selectionCheckbox?: boolean }
-  ): void {
+  /** Redraw the cells whose callback shows whether the row is selected. */
+  private refreshSelectionCells(row: ProcessedRow, tr: HTMLTableRowElement, position: number): void {
+    const offset = this.options!.selectionCheckbox ? 1 : 0;
+    this.visibleColumns().forEach((col, j) => {
+      const td = tr.cells[j + offset];
+      if (!td || !this.cellRenderer.dependsOnSelection(td) || td.classList.contains('is-editing')) return;
+      const toggles = td.querySelectorAll(':scope > .katucharts-dt-toggle');
+      const value = this.cellRenderer.resolveValue(row._data, col);
+      this.cellRenderer.renderContent(td, value, row, col, this.rowPosition(row, position));
+      td.prepend(...toggles);
+    });
+  }
+
+  /** Open or close detail rows to match `_detailOpen`, leaving the rows themselves alone. */
+  updateDetails(): void {
+    for (const [row, entry] of this.rendered) {
+      if (row._type !== 'data' || Boolean(row._detailOpen) === (entry.detail !== null)) continue;
+      if (entry.detail) {
+        entry.detail.remove();
+        entry.detail = null;
+      } else {
+        entry.detail = this.createDetailRow(row);
+        entry.tr.after(entry.detail);
+      }
+      const toggle = entry.tr.querySelector<HTMLElement>('.katucharts-dt-detail-toggle');
+      if (toggle) this.setDetailToggle(toggle, Boolean(row._detailOpen));
+    }
+    this.placeVirtualRows();
+  }
+
+  /** Apply the columns' current widths and pinned offsets without redrawing. */
+  updateColumnWidths(): void {
+    const width = this.tableWidth();
+    const visible = this.visibleColumns();
+    const offset = this.options?.selectionCheckbox ? 1 : 0;
+
+    for (const colgroup of [this.headerColgroup, this.colgroup]) {
+      visible.forEach((col, i) => {
+        const el = colgroup?.children[i + offset] as HTMLElement | undefined;
+        if (el) el.style.width = `${col._computedWidth}px`;
+      });
+    }
+    for (const el of [this.headerTable, this.bodyTable, this.spacer]) {
+      if (el) el.style.width = `${width}px`;
+    }
+
+    const rows: HTMLTableRowElement[] = [...this.headerRenderer.getColumnRows()];
+    for (const [row, { tr }] of this.rendered) if (row._type === 'data') rows.push(tr);
+    for (const tr of rows) {
+      visible.forEach((col, i) => {
+        const cell = tr.cells[i + offset];
+        if (!cell) return;
+        if (cell.style.width) cell.style.width = `${col._computedWidth}px`;
+        if (col.pinned === 'left') cell.style.left = `${col._pinnedOffset}px`;
+        else if (col.pinned) cell.style.right = `${col._pinnedOffset}px`;
+      });
+    }
+  }
+
+  /**
+   * Tables are sized to their columns (content width) rather than stretched to
+   * fill, so short columns don't leave huge gaps and the selection column can't
+   * push the total past the container into overflow.
+   */
+  private tableWidth(): number {
+    return (this.options?.selectionCheckbox ? CHECKBOX_WIDTH : 0)
+      + this.visibleColumns().reduce((sum, c) => sum + c._computedWidth, 0);
+  }
+
+  private visibleColumns(): InternalColumnDef[] {
+    return this.columns.filter(c => c._visible);
+  }
+
+  /** Row number passed to formatters: stable while scrolling virtually, otherwise the place in the page. */
+  private rowPosition(row: ProcessedRow, position: number): number {
+    return this.options?.virtual ? row._index : position;
+  }
+
+  private fillBody(result: ProcessedResult): void {
+    this.tbody!.replaceChildren();
+    this.rendered.clear();
+    this.startIndex = result.startIndex;
+    if (result.rows.length === 0) this.renderNoData(this.options!.noDataText);
+    else result.rows.forEach((row, i) => this.insertRow(row, i, null));
+  }
+
+  private insertRow(row: ProcessedRow, position: number, before: ChildNode | null): void {
+    const tr = row._type === 'group-header' ? this.createGroupHeader(row) : this.createDataRow(row, position);
+    if (this.options!.virtual) tr.style.height = `${this.options!.virtual.configuredRowHeight}px`;
+    const detail = row._type === 'data' && row._detailOpen ? this.createDetailRow(row) : null;
+    this.rendered.set(row, { tr, detail });
+    this.tbody!.insertBefore(tr, before);
+    if (detail) this.tbody!.insertBefore(detail, before);
+  }
+
+  /** Position the rendered rows, first adopting the heights they really have. */
+  private placeVirtualRows(): void {
+    const virtual = this.options?.virtual;
+    if (!virtual || !this.spacer || !this.bodyTable) return;
+
+    const details: Array<{ row: ProcessedRow; height: number }> = [];
+    for (const [row, { detail }] of this.rendered) {
+      if (detail) details.push({ row, height: detail.offsetHeight });
+    }
+    if (this.rendered.size) {
+      const detailsHeight = details.reduce((sum, d) => sum + d.height, 0);
+      const bodyHeight = this.tbody!.getBoundingClientRect().height;
+      virtual.measure((bodyHeight - detailsHeight) / this.rendered.size, details);
+    }
+
+    this.spacer.style.height = `${virtual.totalHeight}px`;
+    this.bodyTable.style.top = `${virtual.offsetOf(this.startIndex)}px`;
+  }
+
+  private createDataRow(row: ProcessedRow, position: number): HTMLTableRowElement {
+    const options = this.options!;
+    const rowIndex = row._originalIndex;
+    const tr = document.createElement('tr');
+    tr.className = 'katucharts-dt-row';
+    const isSelected = options.isSelected(row._data);
+    if (isSelected) tr.classList.add('is-selected');
+
+    const userRowStyle = this.theme.rowStyle({ row: row._data, rowIndex });
+    if (userRowStyle) Object.assign(tr.style, userRowStyle);
+
+    if (options.selectionCheckbox) tr.appendChild(this.createCheckboxCell(row, isSelected));
+
+    const visibleCols = this.visibleColumns();
+    const firstCellIndent = (options.treeData?.enabled && row._depth > 0)
+      ? row._depth * (options.treeData.indent ?? 20) : 0;
+
+    visibleCols.forEach((col, j) => {
+      const value = this.cellRenderer.resolveValue(row._data, col);
+      const td = this.cellRenderer.createCell(tr, value, row, col, this.rowPosition(row, position));
+      if (j === 0) {
+        if (firstCellIndent > 0) td.style.paddingLeft = `${firstCellIndent + 16}px`;
+        this.addToggles(td, row);
+      }
+
+      const payload = (originalEvent: MouseEvent) =>
+        ({ value, row: row._data, column: col, rowIndex, colIndex: j, originalEvent });
+      td.addEventListener('click', (e) => this.events.emit('cell:click', payload(e)));
+      td.addEventListener('dblclick', (e) => this.events.emit('cell:dblclick', { ...payload(e), td }));
+    });
+
+    const emitRow = (event: string, extra: Record<string, any> = {}) =>
+      this.events.emit(event, { row: row._data, rowIndex, ...extra });
+    tr.addEventListener('mouseenter', () => emitRow('row:mouseenter'));
+    tr.addEventListener('mouseleave', () => emitRow('row:mouseleave'));
+    tr.addEventListener('click', (e) => emitRow('row:click', { originalEvent: e }));
+    tr.addEventListener('dblclick', (e) => emitRow('row:dblclick', { originalEvent: e }));
+    tr.addEventListener('contextmenu', (e) => {
+      const offset = options.selectionCheckbox ? 1 : 0;
+      const cellIndex = Array.from(tr.cells).findIndex(td => td.contains(e.target as Node));
+      emitRow('row:contextmenu', { column: visibleCols[cellIndex - offset], originalEvent: e });
+    });
+
+    tr.setAttribute('data-row-index', row._rowId ?? String(rowIndex));
+    return tr;
+  }
+
+  private createCheckboxCell(row: ProcessedRow, checked: boolean): HTMLTableCellElement {
+    const td = document.createElement('td');
+    td.className = 'katucharts-dt-td katucharts-dt-checkbox-cell';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'katucharts-dt-checkbox';
+    checkbox.checked = checked;
+    checkbox.setAttribute('aria-label', this.lang.selectRow ?? 'Select row');
+    checkbox.addEventListener('click', (e) => e.stopPropagation());
+    checkbox.addEventListener('change', () => {
+      this.events.emit('selection:checkbox', {
+        rowIndex: row._originalIndex, row: row._data, checked: checkbox.checked,
+      });
+    });
+    td.appendChild(checkbox);
+    return td;
+  }
+
+  /** Put the tree arrow and the detail arrow in front of the first cell's content. */
+  private addToggles(td: HTMLTableCellElement, row: ProcessedRow): void {
+    const toggles: HTMLElement[] = [];
+
+    if (this.options!.treeData?.enabled && row._expanded !== undefined) {
+      const toggle = this.createToggle(() => this.events.emit('tree:toggle', {
+        rowIndex: row._originalIndex, row: row._data, expanded: !row._expanded,
+      }));
+      toggle.textContent = row._expanded ? '▼ ' : '▶ ';
+      toggle.setAttribute('aria-expanded', String(row._expanded));
+      toggles.push(toggle);
+    }
+
+    if (this.options!.masterDetail?.enabled) {
+      const toggle = this.createToggle(() => this.events.emit('detail:toggle', {
+        rowIndex: row._originalIndex, row: row._data, expanded: !row._detailOpen,
+      }));
+      toggle.classList.add('katucharts-dt-detail-toggle');
+      this.setDetailToggle(toggle, Boolean(row._detailOpen));
+      toggles.push(toggle);
+    }
+
+    td.prepend(...toggles);
+  }
+
+  private createToggle(onToggle: () => void): HTMLSpanElement {
+    const toggle = document.createElement('span');
+    toggle.className = 'katucharts-dt-toggle';
+    toggle.setAttribute('role', 'button');
+    toggle.tabIndex = 0;
+    toggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onToggle();
+    });
+    toggle.addEventListener('dblclick', (e) => e.stopPropagation());
+    toggle.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      onToggle();
+    });
+    return toggle;
+  }
+
+  private setDetailToggle(toggle: HTMLElement, open: boolean): void {
+    const { expandIcon, collapseIcon } = this.options!.masterDetail!;
+    toggle.textContent = `${open ? collapseIcon ?? '▼' : expandIcon ?? '▶'} `;
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+
+  private createGroupHeader(row: ProcessedRow): HTMLTableRowElement {
+    const options = this.options!;
     const tr = document.createElement('tr');
     tr.className = 'katucharts-dt-group-header';
     const td = document.createElement('td');
-    td.colSpan = colSpan + (options.selectionCheckbox ? 1 : 0);
+    td.colSpan = this.columnSpan();
 
     const icon = row._expanded ? '▼' : '▶';
     const count = options.grouping?.showCount !== false ? ` (${row._groupCount})` : '';
@@ -359,14 +522,15 @@ export class TableRenderer {
     });
 
     tr.appendChild(td);
-    this.tbody!.appendChild(tr);
+    return tr;
   }
 
-  private renderDetailRow(row: ProcessedRow, colSpan: number, masterDetail: MasterDetailOptions): void {
+  private createDetailRow(row: ProcessedRow): HTMLTableRowElement {
+    const masterDetail = this.options!.masterDetail!;
     const tr = document.createElement('tr');
     tr.className = 'katucharts-dt-detail';
     const td = document.createElement('td');
-    td.colSpan = colSpan;
+    td.colSpan = this.columnSpan();
 
     if (masterDetail.height && masterDetail.height !== 'auto') {
       td.style.height = `${masterDetail.height}px`;
@@ -378,18 +542,18 @@ export class TableRenderer {
     }
 
     tr.appendChild(td);
-    this.tbody!.appendChild(tr);
+    return tr;
   }
 
-  private renderNoData(
-    text: string,
-    columns: InternalColumnDef[],
-    options: { selectionCheckbox: boolean }
-  ): void {
+  private columnSpan(): number {
+    return this.visibleColumns().length + (this.options!.selectionCheckbox ? 1 : 0) || 1;
+  }
+
+  private renderNoData(text: string): void {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.className = 'katucharts-dt-nodata';
-    td.colSpan = columns.filter(c => c._visible).length + (options.selectionCheckbox ? 1 : 0) || 1;
+    td.colSpan = this.columnSpan();
     td.textContent = text;
     tr.appendChild(td);
     this.tbody!.appendChild(tr);
@@ -399,7 +563,7 @@ export class TableRenderer {
     const colgroup = document.createElement('colgroup');
     if (hasCheckbox) {
       const col = document.createElement('col');
-      col.style.width = '44px';
+      col.style.width = `${CHECKBOX_WIDTH}px`;
       colgroup.appendChild(col);
     }
     for (const c of columns) {
@@ -409,12 +573,6 @@ export class TableRenderer {
       colgroup.appendChild(col);
     }
     return colgroup;
-  }
-
-  updateVirtualPosition(scrollTop: number): void {
-    if (!this.virtualEnabled || !this.bodyTable) return;
-    const startRow = Math.max(0, Math.floor(scrollTop / this.virtualRowHeight) - this.virtualOverscan);
-    this.bodyTable.style.top = `${startRow * this.virtualRowHeight}px`;
   }
 
   showLoading(text?: string): void {
@@ -431,10 +589,11 @@ export class TableRenderer {
     if (this.loadingOverlay) this.loadingOverlay.style.display = 'none';
   }
 
-  scrollToRow(index: number): void {
+  /** `displayIndex` is the row's place among all display rows, needed when scrolling virtually. */
+  scrollToRow(index: number, displayIndex: number): void {
     if (!this.bodyScrollContainer) return;
-    if (this.virtualEnabled) {
-      this.bodyScrollContainer.scrollTop = index * this.virtualRowHeight;
+    if (this.options?.virtual) {
+      if (displayIndex >= 0) this.bodyScrollContainer.scrollTop = this.options.virtual.offsetOf(displayIndex);
     } else {
       const row = this.tbody?.querySelector(`[data-row-index="${index}"]`);
       if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -451,6 +610,7 @@ export class TableRenderer {
 
   private cleanup(): void {
     this.headerRenderer.destroy();
+    this.rendered.clear();
     if (this.tableContainer) {
       this.tableContainer.remove();
       this.tableContainer = null;
@@ -468,6 +628,7 @@ export class TableRenderer {
 
   destroy(): void {
     this.cleanup();
-    this.currentRows = [];
+    this.options = null;
+    this.columns = [];
   }
 }

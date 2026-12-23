@@ -9,7 +9,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -102,9 +102,7 @@ export class PhyloTreeChart extends BaseSeries {
 
     clusterLayout(root);
 
-    if (showBranchLengths) {
-      this.scaleBranchLengths(root, treeWidth);
-    }
+    const pxPerUnit = showBranchLengths ? this.scaleBranchLengths(root, treeWidth) : 0;
 
     const treeGroup = this.group.append('g').attr('class', 'katucharts-phylo-tree');
 
@@ -184,8 +182,8 @@ export class PhyloTreeChart extends BaseSeries {
         });
     }
 
-    if (showBranchLengths) {
-      this.renderScaleBar(treeGroup, treeWidth, treeHeight);
+    if (pxPerUnit > 0) {
+      this.renderScaleBar(treeGroup, treeWidth, treeHeight, pxPerUnit);
     }
 
     this.attachTreeEvents(leafGroup, leaves);
@@ -280,15 +278,17 @@ export class PhyloTreeChart extends BaseSeries {
     this.attachTreeEvents(leafGroup, leaves);
   }
 
-  private scaleBranchLengths(root: any, maxWidth: number): void {
+  /** Returns the pixels per unit of branch length, or 0 when the tree carries no lengths. */
+  private scaleBranchLengths(root: any, maxWidth: number): number {
     const maxDistance = this.getMaxDistance(root);
-    if (maxDistance <= 0 || maxWidth <= 0) return;
+    if (maxDistance <= 0 || maxWidth <= 0) return 0;
 
     const scale = maxWidth / maxDistance;
     root.each((node: any) => {
       const dist = this.getDistanceFromRoot(node);
       node.y = dist * scale;
     });
+    return scale;
   }
 
   private getDistanceFromRoot(node: any): number {
@@ -309,14 +309,18 @@ export class PhyloTreeChart extends BaseSeries {
     return max;
   }
 
-  private renderScaleBar(group: any, treeWidth: number, treeHeight: number): void {
-    const barWidth = treeWidth * 0.15;
+  private renderScaleBar(group: any, treeWidth: number, treeHeight: number, pxPerUnit: number): void {
+    const target = treeWidth * 0.15 / pxPerUnit;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(target)));
+    const factor = [5, 2, 1].find(f => f * magnitude <= target) ?? 1;
+    const length = Number((factor * magnitude).toPrecision(1));
+    const barWidth = length * pxPerUnit;
     const y = treeHeight + 20;
 
     group.append('line')
       .attr('x1', 0).attr('x2', barWidth)
       .attr('y1', y).attr('y2', y)
-      .attr('stroke', '#333').attr('stroke-width', 1);
+      .attr('stroke', this.autoLabelColor()).attr('stroke-width', 1);
 
     group.append('text')
       .attr('x', barWidth / 2)
@@ -324,7 +328,7 @@ export class PhyloTreeChart extends BaseSeries {
       .attr('text-anchor', 'middle')
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
       .attr('fill', this.autoLabelColor())
-      .text('0.1');
+      .text(String(length));
   }
 
   private attachTreeEvents(leafGroup: any, leaves: any[]): void {
@@ -344,7 +348,7 @@ export class PhyloTreeChart extends BaseSeries {
         this.context.events.emit('point:mouseover', {
           point: { name: d.data.name, custom: d.data.custom } as PointOptions,
           index: i, series: this, event,
-          plotX: 0, plotY: 0,
+          ...this.pointerPosition(event),
         });
       })
       .on('mouseout', (event: MouseEvent, d: any) => {

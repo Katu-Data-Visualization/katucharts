@@ -1,4 +1,4 @@
-import { select, Selection } from 'd3-selection';
+import { Selection } from 'd3-selection';
 import { brushX, type BrushBehavior } from 'd3-brush';
 import { scaleLinear } from 'd3-scale';
 import { line } from 'd3-shape';

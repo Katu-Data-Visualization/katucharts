@@ -3,10 +3,10 @@ import { select } from 'd3-selection';
 import { drag as d3Drag } from 'd3-drag';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
+import { isNodeId, linkWeight } from './linkData';
 import { clamp } from '../../utils/math';
 import type { InternalSeriesConfig } from '../../types/options';
 import {
-  DEFAULT_CHART_TEXT_COLOR,
   DEFAULT_CHART_TEXT_SIZE,
   measureTextWidth,
   parseFontSizePx,
@@ -17,9 +17,16 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { resolveDashArray } from '../../utils/dash';
 
 /** Above this many nodes, label overlap relaxation is skipped (it is O(n²) per tick). */
 const MAX_DECLUTTER_NODES = 300;
+
+/** Above this many nodes the layout gets fewer steps, so the page stays responsive. */
+const LARGE_GRAPH_NODES = 1000;
+const DEFAULT_ITERATIONS = 300;
+const DEFAULT_LINK_LENGTH = 80;
+const DEFAULT_GRAVITATION = -200;
 
 export class NetworkGraphChart extends BaseSeries {
   private simulation: any = null;
@@ -30,21 +37,36 @@ export class NetworkGraphChart extends BaseSeries {
 
   render(): void {
     const { plotArea, colors } = this.context;
-    const animate = this.context.animate;
     const cfg = this.config as any;
     const { nodes, links } = this.buildGraph();
+    this.simulation?.stop();
+    this.simulation = null;
     if (nodes.length === 0) return;
+    const isLarge = nodes.length > LARGE_GRAPH_NODES;
+    const animate = this.context.animate && !isLarge;
 
     const linkCfg = cfg.link || {};
     const layoutCfg = cfg.layoutAlgorithm || {};
     const draggable = cfg.draggable !== false;
 
-    const linkDistance = layoutCfg.linkLength ?? linkCfg.distance ?? 80;
+    /** Side of the square each node would get if they shared the plot evenly. */
+    const optimalDistance = Math.sqrt(
+      (plotArea.width * plotArea.height) / Math.max(nodes.length, 1)
+    );
+    /**
+     * The usual forces would press thousands of nodes onto the plot edges, where
+     * they pile up on the same spots and every step compares all of them. Large
+     * graphs therefore use forces in proportion to the room a node has.
+     */
+    const linkDistance = layoutCfg.linkLength ?? linkCfg.distance
+      ?? (isLarge ? Math.min(DEFAULT_LINK_LENGTH, optimalDistance * 2) : DEFAULT_LINK_LENGTH);
     const linkColor = linkCfg.color ?? '#999';
     const linkWidth = linkCfg.width;
     const linkDashStyle = linkCfg.dashStyle;
-    const maxIterations = layoutCfg.maxIterations ?? 300;
-    const gravitationalConstant = layoutCfg.gravitationalConstant ?? -200;
+    const maxIterations = layoutCfg.maxIterations
+      ?? Math.max(20, Math.round(DEFAULT_ITERATIONS * Math.min(1, LARGE_GRAPH_NODES / nodes.length) ** 1.5));
+    const gravitationalConstant = layoutCfg.gravitationalConstant
+      ?? DEFAULT_GRAVITATION * (isLarge ? Math.min(1, (optimalDistance / DEFAULT_LINK_LENGTH) ** 2) : 1);
     const friction = layoutCfg.friction ?? 0.9;
     const maxSpeed = layoutCfg.maxSpeed ?? 10;
     const initialPositions = layoutCfg.initialPositions;
@@ -67,11 +89,15 @@ export class NetworkGraphChart extends BaseSeries {
       });
     } else if (typeof initialPositions === 'function') {
       initialPositions(nodes);
+    } else if (isLarge) {
+      /** The default spiral outgrows the plot; a few steps cannot recover from being squeezed at its edges. */
+      nodes.forEach((n: any, i: number) => {
+        const r = Math.sqrt((i + 0.5) / nodes.length) / 2;
+        const angle = i * Math.PI * (3 - Math.sqrt(5));
+        n.x = plotArea.width * (0.5 + r * Math.cos(angle));
+        n.y = plotArea.height * (0.5 + r * Math.sin(angle));
+      });
     }
-
-    const optimalDistance = Math.sqrt(
-      (plotArea.width * plotArea.height) / Math.max(nodes.length, 1)
-    );
 
     const linkForce = forceLink(links).id((d: any) => d.id);
     if (attractiveForce) {
@@ -89,6 +115,8 @@ export class NetworkGraphChart extends BaseSeries {
     } else {
       chargeForce.strength(gravitationalConstant);
     }
+    /** Summed over thousands of nodes, repulsion from afar would hollow out the middle. */
+    if (isLarge) chargeForce.distanceMax(optimalDistance * 3);
 
     /**
      * Footprint of a node including the caption drawn above it: half-width
@@ -165,11 +193,17 @@ export class NetworkGraphChart extends BaseSeries {
      */
     const declutterLabels = labelsVisible && nodes.length <= MAX_DECLUTTER_NODES;
 
+    /**
+     * A crowded large graph cannot keep its circles apart, and trying to costs
+     * many comparisons per node, so there nodes only claim their share of the plot.
+     */
+    const collideLimit = isLarge ? optimalDistance / 2 : Infinity;
+
     this.simulation = forceSimulation(nodes)
       .force('link', linkForce)
       .force('charge', chargeForce)
       .force('center', forceCenter(plotArea.width / 2, plotArea.height / 2))
-      .force('collide', forceCollide().radius((d: any) => (d.marker?.radius ?? 10) + 4))
+      .force('collide', forceCollide().radius((d: any) => Math.min((d.marker?.radius ?? 10) + 4, collideLimit)))
       .force('declutter', declutterLabels ? labelDeclutter : null)
       .velocityDecay(1 - friction)
       .alphaDecay(1 - Math.pow(0.001, 1 / maxIterations))
@@ -205,7 +239,12 @@ export class NetworkGraphChart extends BaseSeries {
      */
     nodes.forEach((n: any) => this.clampToPlot(n));
 
-    const dashArray = this.getDashArray(linkDashStyle);
+    const baseLinkWidth = (l: any): number => l.width ?? linkWidth ?? (Math.sqrt(l.value) || 1);
+    const neighbours = new Map<any, Set<any>>(nodes.map((n: any) => [n, new Set()]));
+    for (const l of links) {
+      neighbours.get(l.source)?.add(l.target);
+      neighbours.get(l.target)?.add(l.source);
+    }
 
     const linkLines = this.group.selectAll('.katucharts-network-link')
       .data(links)
@@ -215,9 +254,9 @@ export class NetworkGraphChart extends BaseSeries {
       .attr('y1', (d: any) => d.source.y)
       .attr('x2', (d: any) => d.target.x)
       .attr('y2', (d: any) => d.target.y)
-      .attr('stroke', linkColor)
-      .attr('stroke-width', (d: any) => linkWidth ?? Math.sqrt(d.value || 1))
-      .attr('stroke-dasharray', dashArray);
+      .attr('stroke', (d: any) => d.color ?? linkColor)
+      .attr('stroke-width', baseLinkWidth)
+      .attr('stroke-dasharray', (d: any) => resolveDashArray(d.dashStyle ?? linkDashStyle));
 
     if (animate) {
       linkLines.attr('stroke-opacity', 0)
@@ -302,16 +341,12 @@ export class NetworkGraphChart extends BaseSeries {
             l.source === d || l.target === d ? 0.9 : 0.1
           )
           .attr('stroke-width', (l: any) =>
-            l.source === d || l.target === d ? 3 : (linkWidth ?? Math.sqrt(l.value || 1))
+            l.source === d || l.target === d ? 3 : baseLinkWidth(l)
           );
 
         nodeCircles.filter((n: any) => n !== d)
-          .transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', (n: any) => {
-            const connected = links.some((l: any) =>
-              (l.source === d && l.target === n) || (l.target === d && l.source === n)
-            );
-            return connected ? 1 : 0.3;
-          });
+          .transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER)
+          .attr('opacity', (n: any) => neighbours.get(d)?.has(n) ? 1 : 0.3);
 
         const i = nodes.indexOf(d);
         this.context.events.emit('point:mouseover', {
@@ -328,7 +363,7 @@ export class NetworkGraphChart extends BaseSeries {
         linkLines.interrupt('highlight');
         linkLines.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER)
           .attr('stroke-opacity', 0.6)
-          .attr('stroke-width', (l: any) => linkWidth ?? Math.sqrt(l.value || 1));
+          .attr('stroke-width', baseLinkWidth);
 
         nodeCircles.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
 
@@ -344,7 +379,7 @@ export class NetworkGraphChart extends BaseSeries {
       });
 
     const labels = this.group.selectAll('.katucharts-network-label')
-      .data(nodes)
+      .data(labelsVisible ? (isLarge ? this.labelsWithRoom(nodes, labelFontPx) : nodes) : [])
       .join('text')
       .attr('class', 'katucharts-network-label')
       .attr('x', (d: any) => d.x)
@@ -353,7 +388,7 @@ export class NetworkGraphChart extends BaseSeries {
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
       .attr('fill', this.autoLabelColor((this.config.dataLabels as any)?.color || ((this.config.dataLabels as any)?.style?.color as string)))
       .style('pointer-events', 'none')
-      .text((d: any) => d.name || d.id);
+      .text((d: any) => d.name ?? d.id);
 
     if (animate) {
       labels.attr('opacity', 0)
@@ -398,6 +433,22 @@ export class NetworkGraphChart extends BaseSeries {
     if (node.fy != null) node.fy = clamp(node.fy, minY, maxY);
   }
 
+  /** Nodes whose label covers no earlier one; in a large graph the rest are read from the tooltip. */
+  private labelsWithRoom(nodes: any[], fontPx: number): any[] {
+    const cell = fontPx * 1.2;
+    const taken = new Set<string>();
+    return nodes.filter(n => {
+      const row = Math.floor(n.y / cell);
+      const keys: string[] = [];
+      for (let col = Math.floor((n.x - n.labelWidth / 2) / cell); col <= (n.x + n.labelWidth / 2) / cell; col++) {
+        keys.push(`${col},${row}`);
+      }
+      if (keys.some(k => taken.has(k))) return false;
+      keys.forEach(k => taken.add(k));
+      return true;
+    });
+  }
+
   private updatePositions(nodeCircles: any, linkLines: any, labels: any): void {
     nodeCircles
       .attr('cx', (d: any) => d.x)
@@ -412,37 +463,28 @@ export class NetworkGraphChart extends BaseSeries {
       .attr('y', (d: any) => d.y - 14);
   }
 
-  private getDashArray(style?: string): string {
-    if (!style) return 'none';
-    const map: Record<string, string> = {
-      'Solid': 'none', 'ShortDash': '6,2', 'ShortDot': '2,2',
-      'ShortDashDot': '6,2,2,2', 'Dot': '2,6', 'Dash': '8,6',
-      'LongDash': '16,6', 'DashDot': '8,6,2,6', 'LongDashDot': '16,6,2,6',
-      'LongDashDotDot': '16,6,2,6,2,6',
-    };
-    return map[style] || 'none';
-  }
-
   private buildGraph() {
     const nodeMap = new Map<string, any>();
     const links: any[] = [];
 
     const nodesData = (this.config as any).nodes || [];
     for (const n of nodesData) {
-      nodeMap.set(n.id, { ...n });
+      nodeMap.set(String(n.id), { ...n });
     }
 
+    const nodeOf = (id: any): any => {
+      if (!nodeMap.has(String(id))) nodeMap.set(String(id), { id, name: id });
+      return nodeMap.get(String(id));
+    };
     for (const d of this.data) {
       const p = d as any;
       const from = p[0] ?? p.from;
       const to = p[1] ?? p.to;
-      if (from !== undefined && to !== undefined) {
-        if (!nodeMap.has(from)) nodeMap.set(from, { id: from, name: from });
-        if (!nodeMap.has(to)) nodeMap.set(to, { id: to, name: to });
+      if (isNodeId(from) && isNodeId(to)) {
         links.push({
-          source: from,
-          target: to,
-          value: p.y ?? p.value ?? p[2] ?? 1,
+          source: nodeOf(from),
+          target: nodeOf(to),
+          value: p[2] ?? linkWeight(p),
           color: p.color,
           width: p.width,
           dashStyle: p.dashStyle,

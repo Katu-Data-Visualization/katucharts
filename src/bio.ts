@@ -2,15 +2,27 @@
  * KatuCharts — Bioinformatics charts plugin.
  *
  * Import this module to register all bioinformatics series types:
- *   import 'katucharts/bio';
+ *   import 'katucharts.js/bio';
+ *
+ * Or register it explicitly:
+ *   import { BioModule } from 'katucharts.js/bio';
+ *   KatuCharts.use(BioModule);
  *
  * Or import named exports for manual control:
- *   import { registerBioSeriesTypes, VolcanoChart } from 'katucharts/bio';
+ *   import { registerBioSeriesTypes, VolcanoChart } from 'katucharts.js/bio';
  */
 
+import type { ModuleDefinition } from './core/Registry';
 import { registerBioSeriesTypes } from './core/registerBio';
 
 registerBioSeriesTypes();
+
+export const BioModule: ModuleDefinition = {
+  name: 'bio',
+  init() {
+    registerBioSeriesTypes();
+  },
+};
 
 export { registerBioSeriesTypes } from './core/registerBio';
 

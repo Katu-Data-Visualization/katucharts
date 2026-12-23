@@ -3,20 +3,54 @@
  */
 
 import type { InternalConfig, PlotArea } from '../types/options';
-import { DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
+import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
 import { NO_AXES_TYPES } from '../core/chartTypes';
 import { Legend, LEGEND_MAX_GRID_ROWS } from '../components/Legend';
+import { formatLinearTick, idealTickCount, niceTicks } from '../axis/Axis';
+import { multiplesOf } from '../utils/math';
+import { stripHtmlTags } from '../utils/format';
+import {
+  HEATMAP_COLOR_AXIS_HEIGHT, MAP_COLOR_AXIS_BAND, heatmapColorAxisWidth, isHeatmapColorAxisShown, mapColorAxisSpace,
+} from '../utils/colorAxis';
+import { FOREST_LABEL_GAP, forestLabelWidths } from '../utils/forestPlotLabels';
+
+/** Distance below the plot at which a heatmap color axis is drawn when the user sized the bottom margin. */
+const DEFAULT_COLOR_AXIS_OFFSET = 60;
+
+/** d3-axis draws tick labels this far from the axis line (tick size + padding). */
+const TICK_LABEL_OFFSET = 9;
+
+/** Room, from the chart edge to the plot, for the vertical axes of each side. */
+export interface SideSpace {
+  left: number;
+  right: number;
+}
+
+/** Widest category label drawn beside the plot, so one long name can't swallow the chart. */
+export function categoryLabelCap(chartWidth: number): number {
+  return Math.max(120, chartWidth * 0.33);
+}
 
 export interface LayoutResult {
   plotArea: PlotArea;
+  chartWidth: number;
+  /** Room reserved for the vertical axes; a side whose margin the user set is fixed. */
+  sideSpace: SideSpace & { leftFixed: boolean; rightFixed: boolean };
+  /** Distance from the plot edge of each horizontal axis, in configuration order. */
+  bandOffsets: number[];
   titleArea: { x: number; y: number; width: number; height: number };
   subtitleArea: { x: number; y: number; width: number; height: number };
-  legendArea: { x: number; y: number; width: number; height: number };
+  /** `maxHeight` is the room a side legend has before it needs paging. */
+  legendArea: { x: number; y: number; width: number; height: number; maxHeight?: number };
   captionArea: { x: number; y: number; width: number; height: number };
+  /** Distance from the plot bottom to a horizontal heatmap color axis. */
+  colorAxisOffset: number;
+  /** Width of the study names a forest plot draws left of the plot, including their gap. */
+  sideLabelWidth: number;
 }
 
 export class LayoutEngine {
-  compute(config: InternalConfig, chartWidth: number, chartHeight: number): LayoutResult {
+  compute(config: InternalConfig, chartWidth: number, chartHeight: number, sideSpace?: SideSpace): LayoutResult {
     const spacing = this.getSpacing(config);
     let top = spacing.top;
     let bottom = spacing.bottom;
@@ -78,7 +112,7 @@ export class LayoutEngine {
      * Reserve a band at the very bottom for the caption ("source" note),
      * measured with HTML tags stripped so markup doesn't inflate the estimate.
      */
-    const captionPlain = config.caption?.text ? config.caption.text.replace(/<[^>]*>/g, '') : '';
+    const captionPlain = config.caption?.text ? stripHtmlTags(config.caption.text) : '';
     const captionTextHeight = captionPlain
       ? this.estimateWrappedTextHeight(captionPlain, config.caption?.style, chartWidth - 24)
       : 0;
@@ -92,26 +126,74 @@ export class LayoutEngine {
     const layoutConfig = inv
       ? { ...config, xAxis: config.yAxis, yAxis: config.xAxis } as InternalConfig
       : config;
-    const yAxisLeftWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, true, chartHeight, chartWidth);
-    const yAxisRightWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, false, chartHeight, chartWidth);
+    let yAxisLeftWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, true, chartWidth);
+    let yAxisRightWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, false, chartWidth);
+    if (!isNonCartesian) {
+      const roughPlotHeight = chartHeight - top - bottom - 40;
+      yAxisLeftWidth = Math.max(yAxisLeftWidth, this.fixedRangeLabelSpace(layoutConfig, true, roughPlotHeight) - left);
+      yAxisRightWidth = Math.max(yAxisRightWidth, this.fixedRangeLabelSpace(layoutConfig, false, roughPlotHeight) - right);
+    }
+
+    const forest = inv ? null : forestLabelWidths(config, chartWidth);
+    const sideLabelWidth = forest && forest.names > 0 ? forest.names + FOREST_LABEL_GAP : 0;
+    if (forest && sideLabelWidth > 0) {
+      const leftAxes = config.yAxis.filter(a => !a.opposite && a.visible !== false);
+      if (leftAxes.some(a => a.labels?.enabled !== false)) {
+        yAxisLeftWidth += sideLabelWidth;
+      } else {
+        const titleSpace = leftAxes.some(a => a.title?.text) ? 20 : 0;
+        yAxisLeftWidth = Math.max(yAxisLeftWidth, sideLabelWidth + titleSpace + 4 - left);
+      }
+    }
+    if (forest && forest.estimates > 0) {
+      yAxisRightWidth = Math.max(yAxisRightWidth, forest.estimates + FOREST_LABEL_GAP + 4 - right);
+    }
+    if (sideSpace && !isNonCartesian) {
+      yAxisLeftWidth = Math.max(yAxisLeftWidth, sideSpace.left - left);
+      yAxisRightWidth = Math.max(yAxisRightWidth, sideSpace.right - right);
+    }
     /**
      * The horizontal space the category axis actually spans (chart minus side
      * margins and any value axes). Passing it lets the label-band estimate size
      * each category slot the way the renderer does, instead of a flat fraction.
      */
     const xAxisPlotWidth = Math.max(0, chartWidth - left - right - yAxisLeftWidth - yAxisRightWidth - leftLegendWidth - rightLegendWidth);
-    const xAxisBottomHeight = isNonCartesian ? 0 : this.estimateAxisHeight(layoutConfig, chartWidth, false, xAxisPlotWidth);
+    const bandOffsets: number[] = [];
+    const xAxisBottomHeight = isNonCartesian ? 0 : this.estimateAxisHeight(layoutConfig, chartWidth, false, xAxisPlotWidth, bandOffsets);
     /**
      * An `opposite` horizontal axis renders above the plot (between the
      * subtitle and the plot top), so its label band is carved out of `top`
      * instead of the bottom.
      */
-    const xAxisTopHeight = isNonCartesian ? 0 : this.estimateAxisHeight(layoutConfig, chartWidth, true);
+    const xAxisTopHeight = isNonCartesian ? 0 : this.estimateAxisHeight(layoutConfig, chartWidth, true, undefined, bandOffsets);
     top += xAxisTopHeight;
 
     let colorAxisRightWidth = 0;
-    if (hasHeatmap && config.colorAxis?.length > 0 && config.legend?.layout === 'vertical') {
-      colorAxisRightWidth = 55;
+    let colorAxisOffset = DEFAULT_COLOR_AXIS_OFFSET;
+    const heatmap = config.series.find(s => s._internalType === 'heatmap'
+      && isHeatmapColorAxisShown(config.legend, (s as any).colorAxis));
+    if (heatmap && config.legend?.layout === 'vertical') {
+      colorAxisRightWidth = Math.max(55, heatmapColorAxisWidth((heatmap as any).colorAxis, heatmap._processedData || []));
+    } else if (heatmap) {
+      const { margin, marginBottom, spacingBottom } = config.chart;
+      if (margin !== undefined || marginBottom !== undefined || spacingBottom !== undefined) {
+        const room = bottom + (marginBottom !== undefined ? 0 : xAxisBottomHeight);
+        colorAxisOffset = Math.max(20, Math.min(DEFAULT_COLOR_AXIS_OFFSET, room - HEATMAP_COLOR_AXIS_HEIGHT));
+      } else {
+        colorAxisOffset = xAxisBottomHeight + 10;
+        bottom += 10 + HEATMAP_COLOR_AXIS_HEIGHT;
+      }
+    }
+
+    const mapAxis = mapColorAxisSpace(config);
+    let mapAxisBand = 0;
+    if (mapAxis) {
+      colorAxisRightWidth = Math.max(colorAxisRightWidth, mapAxis.width - right);
+      if (mapAxis.horizontal) {
+        mapAxisBand = MAP_COLOR_AXIS_BAND;
+        const bottomLegend = !isSideLegend && legendPosition === 'bottom' ? legendHeight : 0;
+        bottom = Math.max(bottom, bottomLegend + mapAxisBand);
+      }
     }
 
     /**
@@ -144,8 +226,17 @@ export class LayoutEngine {
     const hasExplicitMarginBottom = config.chart?.marginBottom !== undefined;
     const plotHeight = Math.max(0, chartHeight - top - bottom - (hasExplicitMarginBottom ? 0 : xAxisBottomHeight));
 
+    const { margin, marginLeft, marginRight } = config.chart;
     return {
       plotArea: { x: plotX, y: plotY, width: plotWidth, height: plotHeight },
+      chartWidth,
+      sideSpace: {
+        left: left + yAxisLeftWidth,
+        right: right + yAxisRightWidth,
+        leftFixed: margin !== undefined || marginLeft !== undefined,
+        rightFixed: margin !== undefined || marginRight !== undefined,
+      },
+      bandOffsets,
       titleArea: {
         x: spacing.left,
         y: spacing.top,
@@ -169,10 +260,11 @@ export class LayoutEngine {
             y: plotY,
             width: sideLegendWidth,
             height: plotHeight,
+            maxHeight: Math.max(0, chartHeight - bottom - plotY),
           }
         : {
             x: 0,
-            y: legendPosition === 'top' ? top - xAxisTopHeight - legendHeight : chartHeight - bottom,
+            y: legendPosition === 'top' ? top - xAxisTopHeight - legendHeight : chartHeight - bottom + mapAxisBand,
             width: chartWidth,
             height: legendHeight,
           },
@@ -182,6 +274,8 @@ export class LayoutEngine {
         width: chartWidth - spacing.left - spacing.right,
         height: captionTextHeight,
       },
+      colorAxisOffset,
+      sideLabelWidth,
     };
   }
 
@@ -387,7 +481,7 @@ export class LayoutEngine {
     return numSeries * rowStep + (config.legend.padding ?? 8) * 2 + margin;
   }
 
-  private estimateAxisWidth(config: InternalConfig, isLeft: boolean, chartHeight?: number, chartWidth?: number): number {
+  private estimateAxisWidth(config: InternalConfig, isLeft: boolean, chartWidth?: number): number {
     const axes = config.yAxis.filter(a => isLeft ? !a.opposite : a.opposite);
     if (axes.length === 0) return 0;
 
@@ -396,28 +490,20 @@ export class LayoutEngine {
       if (axis.visible === false) continue;
       const hasLabels = axis.labels?.enabled !== false;
       const hasTitle = axis.title?.text;
-      const labelWidth = hasLabels ? this.estimateLabelWidth(axis, chartHeight, chartWidth) : 0;
+      const labelWidth = hasLabels ? this.estimateLabelWidth(axis, chartWidth) : 0;
       width += labelWidth + (hasTitle ? 30 : 0) + (axis.offset || 0);
     }
     return width || 30;
   }
 
-  private estimateLabelWidth(axis: InternalConfig['yAxis'][0], chartHeight?: number, chartWidth?: number): number {
+  private estimateLabelWidth(axis: InternalConfig['yAxis'][0], chartWidth?: number): number {
     if (axis.categories && axis.categories.length > 0) {
-      const configFontSize = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
-      let renderedFontSize = configFontSize;
-      if (chartHeight && axis.categories.length > 1) {
-        const roughPlotHeight = chartHeight * 0.8;
-        const step = roughPlotHeight / axis.categories.length;
-        const bandwidth = step * 0.7;
-        if (configFontSize > bandwidth) {
-          renderedFontSize = Math.min(configFontSize, Math.max(5, Math.round(bandwidth * 1.1)));
-        }
-      }
+      const fontSize = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
       const fontWeight = (axis.labels?.style?.fontWeight as string) || 'normal';
+      const fontFamily = (axis.labels?.style?.fontFamily as string) || AXIS_FONT_FAMILY;
       let maxWidth = 0;
       for (const cat of axis.categories) {
-        const w = measureTextWidth(cat, renderedFontSize, fontWeight);
+        const w = measureTextWidth(cat, fontSize, fontWeight, fontFamily);
         if (w > maxWidth) maxWidth = w;
       }
       /**
@@ -428,7 +514,7 @@ export class LayoutEngine {
        * width so one very long label can't swallow the canvas; the axis renderer
        * truncates anything past the cap (full text on hover).
        */
-      const cap = chartWidth ? Math.max(120, chartWidth * 0.33) : 460;
+      const cap = chartWidth ? categoryLabelCap(chartWidth) : 460;
       return Math.max(25, Math.min(maxWidth * 1.05 + 8, cap));
     }
     const min = axis.min ?? null;
@@ -441,18 +527,49 @@ export class LayoutEngine {
     return 25;
   }
 
-  private estimateAxisHeight(config: InternalConfig, chartWidth = 600, opposite = false, plotWidthHint?: number): number {
+  /**
+   * Distance from the plot to the outer end of the tick labels of an axis whose
+   * range is fixed by the user. The ticks are known before layout in that case,
+   * so the labels are measured: "0.25" is much wider than the "1" its maximum
+   * suggests. Zero when the labels cannot be predicted.
+   */
+  private fixedRangeLabelSpace(config: InternalConfig, isLeft: boolean, plotHeight: number): number {
+    let space = 0;
+    for (const axis of config.yAxis) {
+      if (!!axis.opposite === isLeft || axis.visible === false || axis.labels?.enabled === false) continue;
+      if (axis.categories?.length || (axis.type && axis.type !== 'linear') || axis.labels?.formatter || axis.labels?.format) continue;
+      if (axis.min == null || axis.max == null || !(axis.max > axis.min)) continue;
+      const ticks = axis.tickPositions
+        ?? (axis.tickInterval
+          ? multiplesOf(axis.tickInterval, axis.min, axis.max)
+          : niceTicks(axis.min, axis.max, idealTickCount(Math.max(0, plotHeight), axis.tickPixelInterval), axis.allowDecimals !== false));
+      if (ticks.length === 0) continue;
+      const fontPx = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
+      const weight = String(axis.labels?.style?.fontWeight ?? 'normal');
+      const fontFamily = (axis.labels?.style?.fontFamily as string) || AXIS_FONT_FAMILY;
+      const widest = Math.max(...ticks.map(t => measureTextWidth(formatLinearTick(t, ticks), fontPx, weight, fontFamily)));
+      const labels = widest + TICK_LABEL_OFFSET;
+      const title = axis.title?.text ? Math.max(45, labels + 10) + 12 : 0;
+      space = Math.max(space, labels + 2, title);
+    }
+    return Math.ceil(space);
+  }
+
+  private estimateAxisHeight(config: InternalConfig, chartWidth = 600, opposite = false, plotWidthHint?: number, bandOffsets: number[] = []): number {
     const axes = config.xAxis.filter(a => !!a.opposite === opposite);
     if (axes.length === 0) return 0;
 
     let height = 0;
     for (const axis of axes) {
       if (axis.visible === false) continue;
+      const offset = axis.offset ?? height;
+      bandOffsets[config.xAxis.indexOf(axis)] = offset;
       const hasLabels = axis.labels?.enabled !== false;
       const hasTitle = axis.title?.text;
       const hasExplicitRotation = !!(axis.labels?.rotation);
       const fontSize = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
       const fontWeight = String(axis.labels?.style?.fontWeight ?? 'normal');
+      const fontFamily = (axis.labels?.style?.fontFamily as string) || AXIS_FONT_FAMILY;
       const cats = axis.categories;
 
       /**
@@ -462,7 +579,7 @@ export class LayoutEngine {
        * axis renderer's own overlap test.
        */
       const maxLabelPx = (cats && cats.length > 0)
-        ? cats.reduce((m, c) => Math.max(m, measureTextWidth(String(c), fontSize, fontWeight)), 0)
+        ? cats.reduce((m, c) => Math.max(m, measureTextWidth(String(c), fontSize, fontWeight, fontFamily)), 0)
         : 0;
 
       let labelHeight = 30;
@@ -497,7 +614,7 @@ export class LayoutEngine {
       }
 
       const tickSpace = hasLabels ? (axis.tickLength || 10) : 5;
-      height += labelHeight + (hasTitle ? 25 : 0) + tickSpace;
+      height = Math.max(height, offset + labelHeight + (hasTitle ? 25 : 0) + tickSpace);
     }
     /**
      * The bottom band keeps its historical floor; the opposite (top) band must

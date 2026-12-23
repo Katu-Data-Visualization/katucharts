@@ -3,9 +3,23 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { ENTRY_DURATION, HOVER_DURATION, EASE_ENTRY, EASE_HOVER } from '../../core/animationConstants';
-import { createMapProjection, applyGlobeProjection, isGlobeProjection, pointLonLat } from './mapProjection';
+import { arrayMax } from '../../utils/math';
+import type { GeoProjection } from 'd3-geo';
+import {
+  createMapProjection, applyGlobeProjection, findBaseMap, isGlobeProjection, isOnNearSide, pointLonLat,
+  type GlobeLayer,
+} from './mapProjection';
 
 type XY = [number, number];
+
+interface DrawnFlow {
+  from: XY;
+  to: XY;
+  endWidth: number;
+  mid: XY;
+  path: any;
+  arrow?: any;
+}
 
 /**
  * `flowmap` series — draws directional, tapered, curved flow bands between two
@@ -15,7 +29,9 @@ type XY = [number, number];
  * with each link's `weight`, and an arrowhead marks the destination. Mirrors
  * the `flowmap` series type.
  */
-export class FlowmapChart extends BaseSeries {
+export class FlowmapChart extends BaseSeries implements GlobeLayer {
+  private drawnFlows: DrawnFlow[] = [];
+
   constructor(config: InternalSeriesConfig) {
     super(config);
   }
@@ -58,10 +74,14 @@ export class FlowmapChart extends BaseSeries {
     if (!mapData) return;
 
     const { projection, projName } = createMapProjection(mapData, cfg.projection, plotArea, cfg.mapDataObject);
-    if (isGlobeProjection(projName, cfg)) applyGlobeProjection(projection, plotArea);
+    const onGlobe = isGlobeProjection(projName, cfg);
+    if (onGlobe) applyGlobeProjection(projection, plotArea);
+    this.drawnFlows = [];
 
     const idMap = this.buildIdMap();
-    const layer = this.group.append('g').attr('class', 'katucharts-mapzoom katucharts-flowmap-layer');
+    const baseMap = findBaseMap(this.context.allSeries);
+    const layer = this.group.append('g').attr('class', 'katucharts-mapzoom katucharts-flowmap-layer')
+      .attr('transform', baseMap?.getMapTransform() ?? null);
 
     const seriesColor = cfg.color || this.getColor();
     const fillOpacity = cfg.fillOpacity ?? 0.5;
@@ -70,7 +90,7 @@ export class FlowmapChart extends BaseSeries {
     const animate = this.context.animate;
 
     const weights = this.data.map((p: any) => p.weight ?? p.y ?? p.value ?? 1);
-    const maxWeight = Math.max(...weights, 1);
+    const maxWeight = Math.max(1, arrayMax(weights, 1));
     const baseWidth = cfg.width != null ? (cfg.width <= 1 ? cfg.width * 40 : cfg.width) : 16;
 
     this.data.forEach((point, index) => {
@@ -99,6 +119,8 @@ export class FlowmapChart extends BaseSeries {
         .attr('fill-opacity', animate ? 0 : fillOpacity)
         .attr('stroke', 'none')
         .style('cursor', cfg.cursor || 'pointer');
+      const drawn: DrawnFlow = { from: fromLL, to: toLL, endWidth, mid, path };
+      this.drawnFlows.push(drawn);
 
       if (animate) {
         path.transition().duration(ENTRY_DURATION).delay(index * 30).ease(EASE_ENTRY).attr('fill-opacity', fillOpacity);
@@ -112,6 +134,7 @@ export class FlowmapChart extends BaseSeries {
           .attr('fill', pColor)
           .attr('fill-opacity', animate ? 0 : fillOpacity)
           .style('pointer-events', 'none');
+        drawn.arrow = arrow;
         if (animate) {
           arrow.transition().duration(ENTRY_DURATION).delay(index * 30).ease(EASE_ENTRY).attr('fill-opacity', fillOpacity);
         }
@@ -122,20 +145,36 @@ export class FlowmapChart extends BaseSeries {
           select(event.currentTarget as SVGPathElement)
             .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER).attr('fill-opacity', Math.min(1, fillOpacity + 0.3));
           this.context.events.emit('point:mouseover', {
-            point, index, series: this, event, plotX: mid[0], plotY: mid[1],
+            point, index, series: this, event, plotX: drawn.mid[0], plotY: drawn.mid[1],
           });
-          p.events?.mouseOver?.call(point, event);
         })
         .on('mouseout', (event: MouseEvent) => {
           select(event.currentTarget as SVGPathElement)
             .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER).attr('fill-opacity', fillOpacity);
           this.context.events.emit('point:mouseout', { point, index, series: this, event });
-          p.events?.mouseOut?.call(point, event);
         })
         .on('click', (event: MouseEvent) => {
           this.firePointClick(point, index, event);
         });
     });
+
+    if (onGlobe) this.followGlobe(baseMap?.getGlobe() ?? projection);
+  }
+
+  /** Redraws the flows as the globe turns; one with an end on the far side is hidden. */
+  followGlobe(projection: GeoProjection): void {
+    const curveFactor = (this.config as any).curveFactor ?? 0.3;
+    for (const flow of this.drawnFlows) {
+      const { from, to, endWidth, path, arrow } = flow;
+      const shown = isOnNearSide(projection, from) && isOnNearSide(projection, to);
+      path.attr('display', shown ? null : 'none');
+      arrow?.attr('display', shown ? null : 'none');
+      if (!shown) continue;
+      const { d, mid, tip, tipAngle } = this.buildFlowPath(projection(from) as XY, projection(to) as XY, endWidth, curveFactor);
+      flow.mid = mid;
+      path.attr('d', d);
+      arrow?.attr('d', this.arrowHead(tip, tipAngle, endWidth * 1.1 + 3));
+    }
   }
 
   /**

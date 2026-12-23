@@ -1,5 +1,6 @@
 import { timeFormat as d3TimeFormat, utcFormat as d3UtcFormat } from 'd3-time-format';
 import { format as d3Format } from 'd3-format';
+import { decimalPlaces } from './math';
 
 /**
  * Whether dates are interpreted/formatted in UTC. Defaults to true to match
@@ -53,11 +54,7 @@ export function numberFormat(
 ): string {
   if (!Number.isFinite(value)) return '0';
 
-  if (decimals === -1) {
-    const str = value.toString();
-    const decIndex = str.indexOf('.');
-    decimals = decIndex === -1 ? 0 : str.length - decIndex - 1;
-  }
+  if (decimals === -1) decimals = decimalPlaces(value);
 
   const fixed = value.toFixed(decimals);
   const [intPart, decPart] = fixed.split('.');
@@ -85,14 +82,14 @@ export function siFormat(value: number): string {
     if (abs === Math.floor(abs)) {
       return numberFormat(value, 0, '.', ',');
     }
-    return value.toPrecision(4).replace(/\.?0+$/, '');
+    return String(parseFloat(value.toPrecision(4)));
   }
   for (const [threshold, suffix] of SI_SUFFIXES) {
     if (abs >= threshold) {
       const scaled = value / threshold;
       const str = scaled === Math.floor(scaled)
         ? String(scaled)
-        : scaled.toPrecision(4).replace(/\.?0+$/, '');
+        : String(parseFloat(scaled.toPrecision(4)));
       return str + suffix;
     }
   }
@@ -100,10 +97,12 @@ export function siFormat(value: number): string {
 }
 
 const TEMPLATE_RE = /\{([^}]+)\}/g;
+const DATE_SPECIFIER_RE = /%[A-Za-z]/;
 
 /**
  * Substitutes `{path}` / `{path:format}` placeholders in a template string with
- * values resolved from `context`. When `escapeValues` is true the substituted
+ * values resolved from `context`. A format with date specifiers (`%Y-%m-%d`)
+ * treats the value as a date, any other is a d3 number format. When `escapeValues` is true the substituted
  * data values are HTML-escaped while the surrounding template markup is left
  * intact — use this whenever the result is injected as `innerHTML` so that
  * user-supplied data (series/point names, categories) cannot inject markup.
@@ -130,8 +129,11 @@ export function templateFormat(
     if (val === undefined || val === null) return '';
     let out: string;
     if (fmt) {
-      const numVal = typeof val === 'number' ? val : parseFloat(String(val));
-      if (!isNaN(numVal)) {
+      const isDate = val instanceof Date;
+      const numVal = typeof val === 'number' || isDate ? Number(val) : parseFloat(String(val));
+      if (!isNaN(numVal) && DATE_SPECIFIER_RE.test(fmt)) {
+        out = typeof val === 'number' || isDate ? dateFormat(fmt, numVal) : String(val);
+      } else if (!isNaN(numVal)) {
         try {
           out = d3Format(fmt)(numVal);
         } catch {
@@ -161,7 +163,7 @@ export function escapeHtml(value: unknown): string {
 }
 
 const CSV_FORMULA_LEAD_RE = /^[=+\-@\t\r]/;
-const CSV_PLAIN_NUMBER_RE = /^-?\d+(?:[.,]\d+)?$/;
+const CSV_PLAIN_NUMBER_RE = /^-?\d+(?:[.,]\d+)?(?:e[+-]?\d+)?$/i;
 
 /**
  * Prepares a value for a CSV field. Cells whose text begins with a spreadsheet
@@ -181,11 +183,14 @@ export function escapeCsvCell(value: unknown, delimiter = ','): string {
   return str;
 }
 
-const SAFE_COLOR_RE = /^(#[0-9a-f]{3,8}|(rgb|rgba|hsl|hsla)\([\d.,%\s/]+\)|[a-z]+)$/i;
+const COLOR_FUNCTIONS = 'rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix';
+const SAFE_COLOR_RE = new RegExp(
+  `^(#[0-9a-f]{3,8}|(${COLOR_FUNCTIONS})\\([\\w\\s.,%/+#-]+\\)|var\\(\\s*--[\\w-]+\\s*(,[\\w\\s.,%/+#-]*)?\\)|[a-z]+)$`, 'i'
+);
 
 /**
- * Returns `color` when it matches a safe CSS color token (hex, rgb/rgba,
- * hsl/hsla, or a bare keyword), otherwise `fallback`. Prevents attribute
+ * Returns `color` when it matches a safe CSS color token (hex, a color
+ * function, a custom property or a bare keyword), otherwise `fallback`. Prevents attribute
  * injection when a user-supplied color is interpolated into an inline style.
  */
 export function sanitizeColor(color: unknown, fallback = '#333'): string {
@@ -193,12 +198,15 @@ export function sanitizeColor(color: unknown, fallback = '#333'): string {
   return SAFE_COLOR_RE.test(str) ? str : fallback;
 }
 
-const HTML_TAG_RE = /<\/?[^>]+(>|$)/g;
+const HTML_TAGS = 'a|abbr|address|article|audio|b|big|blockquote|br|button|canvas|caption|center|cite|code|col|colgroup|dd|del|details|dfn|div|dl|dt|em|embed|figure|font|footer|form|h[1-6]|header|hr|i|iframe|img|input|ins|kbd|label|li|link|main|mark|meta|nav|object|ol|option|p|pre|q|s|samp|script|section|select|small|source|span|strike|strong|style|sub|summary|sup|svg|table|tbody|td|textarea|tfoot|th|thead|time|tr|tt|u|ul|var|video|wbr';
+/** Known tags only, with `name=value` attributes, so data such as `p < 0.05` or `x<y and z>w` survives. */
+const HTML_TAG_RE = new RegExp(`</?(?:${HTML_TAGS})(?:[\\s/]+[\\w:-]+\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'<>]+))*\\s*/?>`, 'gi');
 const BR_TAG_RE = /<br\s*\/?>/gi;
 
 /**
  * Strips HTML tags from a string, suitable for rendering text in SVG context
- * where innerHTML is not available. <br/> tags are replaced with spaces.
+ * where innerHTML is not available. The result is plain text and is not safe
+ * to use as HTML. <br/> tags are replaced with spaces.
  */
 export function stripHtmlTags(text: string): string {
   return text.replace(BR_TAG_RE, ' ').replace(HTML_TAG_RE, '').trim();

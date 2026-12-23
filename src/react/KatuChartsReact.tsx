@@ -23,10 +23,18 @@ interface KatuChartsStatic {
 interface KatuChartInstance {
   update(options: KatuChartsReactOptions, ...args: any[]): void;
   destroy(): void;
+  replaceCallbacks?(replacements: ReadonlyMap<Function, Function>): void;
 }
 
 export interface KatuChartsReactProps {
   katuCharts: KatuChartsStatic;
+  /**
+   * The chart is updated when their data or the source text of a callback
+   * changes. An inline callback that only closes over a new value is swapped in
+   * without redrawing, so text already drawn keeps the old value until the next
+   * redraw: to redraw on such a change, put the value in the options or give
+   * the chart a new `key`. Memoize options (`useMemo`) to skip the comparison.
+   */
   options: KatuChartsReactOptions;
   callback?: (chart: KatuChartInstance) => void;
   containerProps?: HTMLAttributes<HTMLDivElement>;
@@ -39,16 +47,37 @@ export interface KatuChartsReactProps {
   allowChartUpdate?: boolean;
   /** When true, options changes destroy and recreate the chart instead of updating it in place. */
   immutable?: boolean;
-  /** Extra arguments forwarded to `chart.update` after the options object. */
+  /**
+   * Extra arguments forwarded to `chart.update` after the options object.
+   * Defaults to `[true, true]`: redraw, and drop the series and axes the new
+   * options leave out.
+   */
   updateArgs?: any[];
 }
 
-function optionsChanged(prev: KatuChartsReactOptions, next: KatuChartsReactOptions): boolean {
-  try {
-    return JSON.stringify(prev) !== JSON.stringify(next);
-  } catch {
+/**
+ * Whether two options objects would draw the same chart. Callbacks count as
+ * equal when their source is; the pairs whose reference differs are collected
+ * in `callbacks`.
+ */
+function sameOptions(prev: any, next: any, callbacks: Map<Function, Function>, seen = new Map<object, object>()): boolean {
+  if (Object.is(prev, next)) return true;
+  if (typeof prev === 'function' && typeof next === 'function') {
+    if (prev.toString() !== next.toString()) return false;
+    callbacks.set(prev, next);
     return true;
   }
+  if (typeof prev !== 'object' || typeof next !== 'object' || prev === null || next === null) return false;
+  if (seen.get(prev) === next) return true;
+  seen.set(prev, next);
+
+  if (prev instanceof Date || next instanceof Date) return prev instanceof Date && next instanceof Date && +prev === +next;
+  if (Array.isArray(prev) !== Array.isArray(next)) return false;
+  const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+  for (const key of keys) {
+    if (!sameOptions(prev[key], next[key], callbacks, seen)) return false;
+  }
+  return true;
 }
 
 const KatuChartsReactInner = forwardRef<HTMLDivElement, KatuChartsReactProps>(
@@ -124,13 +153,17 @@ const KatuChartsReactInner = forwardRef<HTMLDivElement, KatuChartsReactProps>(
         return;
       }
 
-      if (prevOptionsRef.current && optionsChanged(prevOptionsRef.current, options)) {
+      const callbacks = new Map<Function, Function>();
+      if (prevOptionsRef.current && sameOptions(prevOptionsRef.current, options, callbacks)) {
+        if (callbacks.size > 0) chartRef.current.replaceCallbacks?.(callbacks);
+        prevOptionsRef.current = options;
+      } else if (prevOptionsRef.current) {
         if (immutable && containerRef.current) {
           chartRef.current.destroy();
           tryCreateChart(containerRef.current, options);
         } else {
           try {
-            chartRef.current.update(options, ...(updateArgs ?? []));
+            chartRef.current.update(options, ...(updateArgs ?? [true, true]));
             prevOptionsRef.current = options;
           } catch (err) {
             console.error('KatuCharts: the chart could not be updated with these options; rebuilding it.', err);

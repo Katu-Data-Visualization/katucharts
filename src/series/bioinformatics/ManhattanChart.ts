@@ -13,7 +13,7 @@ import { color as d3Color } from 'd3-color';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -271,7 +271,7 @@ export class ManhattanChart extends BaseSeries {
      */
     const labelStyle = (this.context.xAxis as any)?.config?.labels?.style || {};
     const fontSize = (labelStyle.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
-    const fontColor = (labelStyle.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const fontColor = (labelStyle.color as string) || this.autoLabelColor();
 
     /**
      * plotGroup persists across reflows/re-renders (unlike this.group, which core clears), so
@@ -335,7 +335,7 @@ export class ManhattanChart extends BaseSeries {
         .attr('y', py)
         .attr('text-anchor', 'middle')
         .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
-        .attr('fill', DEFAULT_CHART_TEXT_COLOR)
+        .attr('fill', this.autoLabelColor())
         .text(label);
     }
   }
@@ -361,8 +361,6 @@ export class ManhattanChart extends BaseSeries {
           plotX: this.positions[i]?.cx ?? 0,
           plotY: this.positions[i]?.cy ?? 0,
         });
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
         const target = event.currentTarget as SVGCircleElement;
@@ -374,8 +372,6 @@ export class ManhattanChart extends BaseSeries {
         target.style.filter = '';
 
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
         const i = allData.indexOf(d);

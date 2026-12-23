@@ -48,22 +48,9 @@ export const NO_CLIP_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Series types whose markers extend beyond data extents and need the plot clip
- * region expanded by a margin.
- */
-export const EXPAND_TYPES: ReadonlySet<string> = new Set(['scatter', 'bubble']);
-
-/**
  * Cartesian series types that should anchor their value axis at zero by default.
  */
 export const ZERO_BASE_TYPES: ReadonlySet<string> = new Set(['column', 'bar', 'area', 'areaspline', 'waterfall', 'pictorial']);
-
-/**
- * Returns true when the given series type uses cartesian x/y axes.
- */
-export function hasAxes(internalType: string): boolean {
-  return !NO_AXES_TYPES.has(internalType);
-}
 
 /**
  * Returns true when a chart has series and every one of them is a non-cartesian

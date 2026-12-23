@@ -10,9 +10,7 @@ import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
-  HOVER_DURATION,
   EASE_ENTRY,
-  EASE_HOVER,
 } from '../../core/animationConstants';
 
 export class KaplanMeierChart extends BaseSeries {
@@ -162,6 +160,9 @@ export class KaplanMeierChart extends BaseSeries {
             this.context.events.emit('point:mouseout', {
               point: d, index: data.indexOf(d), series: this, event,
             });
+          })
+          .on('click', (event: MouseEvent) => {
+            this.firePointClick(d, data.indexOf(d), event);
           });
       }
     }

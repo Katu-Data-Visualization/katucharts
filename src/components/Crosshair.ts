@@ -1,6 +1,7 @@
 import { Selection } from 'd3-selection';
 import type { CrosshairOptions, PlotArea } from '../types/options';
 import { EventBus } from '../core/EventBus';
+import { resolveDashArray } from '../utils/dash';
 
 export class Crosshair {
   private xLine: Selection<SVGLineElement, unknown, null, undefined> | null = null;
@@ -24,7 +25,7 @@ export class Crosshair {
 
     if (xConfig) {
       const opts = typeof xConfig === 'object' ? xConfig : {};
-      const dashArray = this.getDashArray(opts.dashStyle);
+      const dashArray = resolveDashArray(opts.dashStyle);
 
       this.xLine = plotGroup.append('line')
         .attr('class', `katucharts-crosshair-x${opts.className ? ' ' + opts.className : ''}`)
@@ -46,7 +47,7 @@ export class Crosshair {
 
     if (yConfig) {
       const opts = typeof yConfig === 'object' ? yConfig : {};
-      const dashArray = this.getDashArray(opts.dashStyle);
+      const dashArray = resolveDashArray(opts.dashStyle);
 
       this.yLine = plotGroup.append('line')
         .attr('class', `katucharts-crosshair-y${opts.className ? ' ' + opts.className : ''}`)
@@ -71,14 +72,16 @@ export class Crosshair {
     const xSnap = xOpts.snap !== false;
     const ySnap = yOpts.snap !== false;
 
-    events.on('point:mouseover', (data: any) => {
+    let shownFor: number | undefined;
+    const follow = (data: any) => {
+      shownFor = data.series?.config?.index;
       if (this.hideTimeout) {
         clearTimeout(this.hideTimeout);
         this.hideTimeout = null;
       }
       if (this.xLine) {
         const xPos = xSnap ? data.plotX : (data.event?.offsetX ?? data.plotX);
-        this.xLine.attr('x1', xPos).attr('x2', xPos).style('display', null);
+        this.xLine.attr('x1', xPos).attr('x2', xPos).attr('y2', plotArea.height).style('display', null);
 
         if (this.xLabel) {
           this.updateLabel(this.xLabel, xOpts.label!, data.point?.x ?? data.plotX, xPos, plotArea.height + 2, 'x');
@@ -86,12 +89,17 @@ export class Crosshair {
       }
       if (this.yLine) {
         const yPos = ySnap ? data.plotY : (data.event?.offsetY ?? data.plotY);
-        this.yLine.attr('y1', yPos).attr('y2', yPos).style('display', null);
+        this.yLine.attr('y1', yPos).attr('y2', yPos).attr('x2', plotArea.width).style('display', null);
 
         if (this.yLabel) {
           this.updateLabel(this.yLabel, yOpts.label!, data.point?.y ?? data.plotY, -2, yPos, 'y');
         }
       }
+    };
+    events.on('point:mouseover', follow);
+    /** A redraw moved the point the lines are on. */
+    events.on('point:moved', (data: any) => {
+      if (!this.hideTimeout && shownFor === data.series.config.index) follow(data);
     });
 
     events.on('point:mouseout', () => this.scheduleHide());
@@ -120,17 +128,6 @@ export class Crosshair {
     if (this.yLine) this.yLine.style('display', 'none');
     if (this.xLabel) this.xLabel.style('display', 'none');
     if (this.yLabel) this.yLabel.style('display', 'none');
-  }
-
-  private getDashArray(style?: string): string {
-    if (!style) return 'none';
-    const map: Record<string, string> = {
-      'Solid': 'none', 'ShortDash': '6,2', 'ShortDot': '2,2',
-      'ShortDashDot': '6,2,2,2', 'Dot': '2,6', 'Dash': '8,6',
-      'LongDash': '16,6', 'DashDot': '8,6,2,6', 'LongDashDot': '16,6,2,6',
-      'LongDashDotDot': '16,6,2,6,2,6',
-    };
-    return map[style] || 'none';
   }
 
   private createLabel(

@@ -3,20 +3,28 @@
  */
 
 import type {
-  InternalColumnDef, EditingOptions, CustomEditorFn, CustomEditorResult,
+  InternalColumnDef, EditingOptions, CustomEditorFn,
 } from '../../types/datatable-options';
 import type { EventBus } from '../../core/EventBus';
 import type { TableTheme } from '../themes/TableTheme';
+import { toDate, toDateInputValue } from '../data/dates';
 
-interface ActiveEditor {
+interface Editor {
+  element: HTMLElement | null;
+  getValue: () => any;
+  destroy: () => void;
+}
+
+interface ActiveEditor extends Editor {
   td: HTMLTableCellElement;
   column: InternalColumnDef;
   rowIndex: number;
   row: any;
   originalValue: any;
-  element: HTMLElement;
-  getValue: () => any;
-  destroy: () => void;
+  /** What the editor reported when it opened; committing it again is not an edit. */
+  initialValue: any;
+  /** The cell's formatted content, put back when the editor closes. */
+  content: Node[];
 }
 
 export class CellEditor {
@@ -40,28 +48,28 @@ export class CellEditor {
   ): void {
     if (!this.options.enabled) return;
     if (column.editable === false) return;
-    if (this.activeEditor) this.commitOrCancel();
+    if (this.activeEditor?.td === td) return;
+    this.finish();
 
+    const content = Array.from(td.childNodes);
+    td.replaceChildren();
     const editor = this.createEditor(td, value, row, column);
-    if (!editor) return;
+    if (editor.element) td.appendChild(editor.element);
+    td.classList.add('is-editing');
 
     this.activeEditor = {
+      ...editor,
       td,
       column,
       rowIndex,
       row,
       originalValue: value,
-      element: editor.element,
-      getValue: editor.getValue,
-      destroy: editor.destroy,
+      initialValue: editor.getValue(),
+      content,
     };
 
-    td.textContent = '';
-    td.appendChild(editor.element);
-
-    if (editor.element instanceof HTMLInputElement || editor.element instanceof HTMLSelectElement) {
-      editor.element.focus();
-    }
+    const field = td.lastElementChild;
+    if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) field.focus();
 
     this.events.emit('cell:edit:start', { row, column: column.field, value, rowIndex });
   }
@@ -71,16 +79,12 @@ export class CellEditor {
     value: any,
     row: any,
     column: InternalColumnDef
-  ): { element: HTMLElement; getValue: () => any; destroy: () => void } | null {
+  ): Editor {
     const editorType = column.editor ?? this.inferEditorType(column);
 
     if (typeof editorType === 'function') {
       const result = (editorType as CustomEditorFn)(td, value, row, column);
-      return {
-        element: td.lastElementChild as HTMLElement ?? td,
-        getValue: result.getValue,
-        destroy: result.destroy,
-      };
+      return { element: null, getValue: result.getValue, destroy: result.destroy };
     }
 
     switch (editorType) {
@@ -93,7 +97,7 @@ export class CellEditor {
     }
   }
 
-  private createTextEditor(value: any): { element: HTMLInputElement; getValue: () => string; destroy: () => void } {
+  private createTextEditor(value: any): Editor {
     const input = document.createElement('input');
     input.type = 'text';
     input.value = value != null ? String(value) : '';
@@ -103,12 +107,17 @@ export class CellEditor {
 
     return {
       element: input,
-      getValue: () => input.value,
+      getValue: () => {
+        const text = input.value;
+        if (typeof value !== 'number') return text;
+        if (text.trim() === '') return null;
+        return isNaN(Number(text)) ? text : Number(text);
+      },
       destroy: () => input.remove(),
     };
   }
 
-  private createNumberEditor(value: any): { element: HTMLInputElement; getValue: () => number | null; destroy: () => void } {
+  private createNumberEditor(value: any): Editor {
     const input = document.createElement('input');
     input.type = 'number';
     input.value = value != null ? String(value) : '';
@@ -123,15 +132,19 @@ export class CellEditor {
     };
   }
 
-  private createSelectEditor(value: any, column: InternalColumnDef): { element: HTMLSelectElement; getValue: () => string; destroy: () => void } {
+  private createSelectEditor(value: any, column: InternalColumnDef): Editor {
     const select = document.createElement('select');
     this.styleEditorInput(select);
 
-    const options = column.editorOptions ?? column.filterOptions ?? [];
+    const options = [...(column.editorOptions ?? column.filterOptions ?? [])];
+    /**
+     * Without an entry for the current value the browser would show the first
+     * option as if it were already chosen.
+     */
+    if (!options.some(opt => String(opt) === String(value))) options.unshift(value);
     for (const opt of options) {
       const option = document.createElement('option');
-      option.value = String(opt);
-      option.textContent = String(opt);
+      option.textContent = opt == null ? '' : String(opt);
       if (String(opt) === String(value)) option.selected = true;
       select.appendChild(option);
     }
@@ -147,32 +160,43 @@ export class CellEditor {
 
     return {
       element: select,
-      getValue: () => select.value,
+      getValue: () => options[select.selectedIndex],
       destroy: () => select.remove(),
     };
   }
 
-  private createDateEditor(value: any): { element: HTMLInputElement; getValue: () => string; destroy: () => void } {
+  private createDateEditor(value: any): Editor {
     const input = document.createElement('input');
     input.type = 'date';
-    if (value) {
-      const d = new Date(value);
-      if (!isNaN(d.getTime())) {
-        input.value = d.toISOString().split('T')[0];
-      }
-    }
+    input.value = toDateInputValue(value);
+    const initialText = input.value;
     this.styleEditorInput(input);
 
     this.attachEditorEvents(input);
 
     return {
       element: input,
-      getValue: () => input.value,
+      getValue: () => (input.value === initialText ? value : this.toDateValue(input.value, value)),
       destroy: () => input.remove(),
     };
   }
 
-  private createCheckboxEditor(value: any): { element: HTMLInputElement; getValue: () => boolean; destroy: () => void } {
+  /**
+   * Store the picked day the way the cell held it: a Date or a timestamp keeps
+   * its type and its time of day, anything else becomes `YYYY-MM-DD`.
+   */
+  private toDateValue(text: string, original: any): any {
+    if (!(original instanceof Date) && typeof original !== 'number') return text;
+    if (!text) return null;
+    const picked = toDate(text);
+    const previous = toDate(original);
+    if (!isNaN(previous.getTime())) {
+      picked.setHours(previous.getHours(), previous.getMinutes(), previous.getSeconds(), previous.getMilliseconds());
+    }
+    return typeof original === 'number' ? picked.getTime() : picked;
+  }
+
+  private createCheckboxEditor(value: any): Editor {
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.checked = Boolean(value);
@@ -200,7 +224,8 @@ export class CellEditor {
       fontFamily: 'inherit',
       boxSizing: 'border-box',
       outline: 'none',
-      backgroundColor: '#fff',
+      color: 'var(--kdt-fg, #09090b)',
+      backgroundColor: 'var(--kdt-bg, #fff)',
     });
   }
 
@@ -231,10 +256,11 @@ export class CellEditor {
   commit(): void {
     if (!this.activeEditor) return;
 
-    const { column, rowIndex, row, originalValue, td } = this.activeEditor;
+    const { column, rowIndex, row, originalValue, initialValue, td } = this.activeEditor;
     const newValue = this.activeEditor.getValue();
+    const changed = !Object.is(newValue, initialValue) && !Object.is(newValue, originalValue);
 
-    if (column.validator) {
+    if (changed && column.validator) {
       const result = column.validator(newValue, row);
       if (result !== true) {
         const msg = typeof result === 'string' ? result : 'Validation failed';
@@ -243,44 +269,49 @@ export class CellEditor {
       }
     }
 
-    this.activeEditor.destroy();
-    td.textContent = newValue != null ? String(newValue) : '';
+    this.close();
+    if (!changed) return;
 
-    if (newValue !== originalValue) {
-      this.events.emit('cell:edit:commit', {
-        row,
-        column: column.field,
-        oldValue: originalValue,
-        newValue,
-        rowIndex,
-      });
-    }
-
-    this.activeEditor = null;
+    this.events.emit('cell:edit:commit', {
+      row,
+      column: column.field,
+      oldValue: originalValue,
+      newValue,
+      rowIndex,
+    });
   }
 
   cancel(): void {
     if (!this.activeEditor) return;
 
-    const { column, row, originalValue, td } = this.activeEditor;
-    this.activeEditor.destroy();
-    td.textContent = originalValue != null ? String(originalValue) : '';
+    const { column, row, originalValue } = this.activeEditor;
+    this.close();
 
     this.events.emit('cell:edit:cancel', {
       row,
       column: column.field,
       value: originalValue,
     });
-
-    this.activeEditor = null;
   }
 
-  private commitOrCancel(): void {
-    if (this.options.saveOnBlur !== false) {
-      this.commit();
-    } else {
-      this.cancel();
-    }
+  /** Close the open editor, if any: save as on blur, or cancel when the value is not valid. */
+  finish(): void {
+    const editor = this.activeEditor;
+    if (this.options.saveOnBlur !== false) this.commit();
+    if (this.activeEditor === editor) this.cancel();
+  }
+
+  /**
+   * Removing the focused element fires blur, which ends up here again, so the
+   * editor is forgotten before its elements go.
+   */
+  private close(): void {
+    const editor = this.activeEditor;
+    if (!editor) return;
+    this.activeEditor = null;
+    editor.destroy();
+    editor.td.classList.remove('is-editing');
+    editor.td.replaceChildren(...editor.content);
   }
 
   private showValidationError(td: HTMLTableCellElement, message: string): void {
@@ -296,6 +327,20 @@ export class CellEditor {
     return this.activeEditor !== null;
   }
 
+  /** Record being edited, or null. */
+  getActiveRecord(): any {
+    return this.activeEditor?.row ?? null;
+  }
+
+  /** Whether an event target lies inside the open editor. */
+  contains(target: EventTarget | null): boolean {
+    return this.activeEditor?.td.contains(target as Node) ?? false;
+  }
+
+  setOptions(options: EditingOptions): void {
+    this.options = options;
+  }
+
   private inferEditorType(column: InternalColumnDef): string {
     switch (column.type) {
       case 'number': return 'number';
@@ -306,9 +351,6 @@ export class CellEditor {
   }
 
   destroy(): void {
-    if (this.activeEditor) {
-      this.activeEditor.destroy();
-      this.activeEditor = null;
-    }
+    this.close();
   }
 }

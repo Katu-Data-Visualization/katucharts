@@ -3,8 +3,9 @@
  * exceeds the high or low of the previous N blocks, filtering noise.
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
+import { pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -84,7 +85,7 @@ export class LineBreakChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis } = this.context;
     const animate = this.context.animate;
     const blocks = this.blocks;
 
@@ -93,7 +94,7 @@ export class LineBreakChart extends BaseSeries {
     const upColor = (this.config as any).upColor || '#2f7ed8';
     const downColor = (this.config as any).downColor || this.config.color || '#f45b5b';
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
-    const blockWidth = Math.max(1, plotArea.width / Math.max(1, blocks.length) * 0.8);
+    const blockWidth = Math.max(1, pointSlotWidth(this.context, blocks.map(b => ({ x: b.index })), 1) * 0.8);
     const groups: any[] = [];
 
     for (let i = 0; i < blocks.length; i++) {
@@ -159,8 +160,13 @@ export class LineBreakChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + blocks.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(blocks.length, ENTRY_STAGGER_PER_ITEM));
     }
+  }
+
+  /** Blocks sit one x unit apart, whatever the x of the prices. */
+  getPointRange(): number | undefined {
+    return 1;
   }
 
   getDataExtents() {

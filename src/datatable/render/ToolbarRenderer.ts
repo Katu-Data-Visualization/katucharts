@@ -124,7 +124,9 @@ export class ToolbarRenderer {
   }
 
   private toggleMenu(btn: HTMLButtonElement, build: () => HTMLDivElement): void {
-    if (this.popover) { this.closeDropdown(); return; }
+    const isOpen = this.popover?.anchor === btn && this.popover.element.isConnected;
+    this.closeDropdown();
+    if (isOpen) return;
     this.popover = openPopover(btn, build(), { align: 'right' });
   }
 

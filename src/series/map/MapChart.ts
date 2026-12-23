@@ -1,8 +1,9 @@
 import { geoGraticule, type GeoProjection } from 'd3-geo';
 import {
   createMapProjection, applyGlobeProjection, isGlobeProjection,
+  type BaseMap, type GlobeLayer, type MapView,
 } from './mapProjection';
-import { scaleSequential, scaleLinear, scaleLog } from 'd3-scale';
+import { scaleLinear, scaleLog } from 'd3-scale';
 import {
   interpolateBlues, interpolateReds, interpolateGreens, interpolateOranges,
   interpolatePurples, interpolateGreys, interpolateYlOrRd, interpolateYlGnBu,
@@ -10,22 +11,22 @@ import {
 } from 'd3-scale-chromatic';
 import { interpolateRgb } from 'd3-interpolate';
 import { select } from 'd3-selection';
-import { zoom as d3Zoom, type ZoomBehavior } from 'd3-zoom';
+import { zoom as d3Zoom, zoomIdentity, type ZoomBehavior } from 'd3-zoom';
 import { drag as d3Drag } from 'd3-drag';
 import { color as d3Color } from 'd3-color';
 import { timer as d3Timer, type Timer } from 'd3-timer';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import type { InternalSeriesConfig } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
-import { arrayMin, arrayMax } from '../../utils/math';
+import { MAP_COLOR_AXIS_GAP, colorAxisRange, formatMapColorAxisLabel, isMapColorAxisShown, mapValues } from '../../utils/colorAxis';
 
 const colorSchemeMap: Record<string, (t: number) => string> = {
   'blues': interpolateBlues,
@@ -42,7 +43,7 @@ const colorSchemeMap: Record<string, (t: number) => string> = {
   'inferno': interpolateInferno,
 };
 
-export class MapChart extends BaseSeries {
+export class MapChart extends BaseSeries implements BaseMap {
   private zoomBehavior: ZoomBehavior<SVGGElement, unknown> | null = null;
   private mapGroup: any = null;
   private featurePaths: any = null;
@@ -50,10 +51,25 @@ export class MapChart extends BaseSeries {
   private colorScale!: (v: number) => string;
   private globeProjection: GeoProjection | null = null;
   private globePathGen: any = null;
+  private globeRadius = 1;
   private autoRotateTimer: Timer | null = null;
+  private view: MapView = { key: '' };
+  private mapTransform: string | null = null;
 
   constructor(config: InternalSeriesConfig) {
     super(config);
+  }
+
+  protected viewState(): object {
+    return { view: this.view };
+  }
+
+  getGlobe(): GeoProjection | null {
+    return this.globeProjection;
+  }
+
+  getMapTransform(): string | null {
+    return this.mapTransform;
   }
 
   destroy(): void {
@@ -82,6 +98,9 @@ export class MapChart extends BaseSeries {
     const { projection, pathGen, features, projName } =
       createMapProjection(mapData, cfg.projection, plotArea, cfg.mapDataObject);
 
+    const viewKey = `${JSON.stringify(cfg.projection ?? null)}|${features.length}`;
+    if (this.view.key !== viewKey) this.view = { key: viewKey };
+
     this.dataMap.clear();
     const joinBy = cfg.joinBy || ['hc-key', 'code'];
     const joinFields = Array.isArray(joinBy) ? joinBy : [joinBy, joinBy];
@@ -94,9 +113,8 @@ export class MapChart extends BaseSeries {
     }
 
     const colorAxisCfg = cfg.colorAxis || {};
-    const values = this.data.map(d => d.y ?? (d as any).value).filter(v => v != null);
-    const minVal = colorAxisCfg.min ?? (values.length ? arrayMin(values, Infinity) : 0);
-    const maxVal = colorAxisCfg.max ?? (values.length ? arrayMax(values, -Infinity) : 1);
+    const values = mapValues(this.data);
+    const { min: minVal, max: maxVal } = colorAxisRange(colorAxisCfg, values);
 
     if (Array.isArray(colorAxisCfg.stops) && colorAxisCfg.stops.length >= 2) {
       const span = (maxVal - minVal) || 1;
@@ -166,7 +184,7 @@ export class MapChart extends BaseSeries {
 
     this.renderMapLabels(pathGen, featuresToRender, featureField);
 
-    if (colorAxisCfg.enabled !== false && values.length > 0) {
+    if (isMapColorAxisShown(this.context.legendConfig as any, colorAxisCfg) && values.length > 0) {
       this.renderColorAxis(minVal, maxVal, colorAxisCfg);
     }
 
@@ -346,7 +364,7 @@ export class MapChart extends BaseSeries {
     const { plotArea } = this.context;
     const barWidth = cfg.width ?? 12;
     const barHeight = cfg.height ?? plotArea.height * 0.5;
-    const x = plotArea.width + 15;
+    const x = plotArea.width + MAP_COLOR_AXIS_GAP;
     const y = (plotArea.height - barHeight) / 2;
     const steps = 60;
 
@@ -376,8 +394,7 @@ export class MapChart extends BaseSeries {
 
     const labelFontSize = (labels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const labelColor = this.autoLabelColor(labels.style?.color as string);
-    const formatFn = labels.formatter;
-    const fmt = (v: number) => formatFn ? formatFn.call({ value: v }) : String(Math.round(v));
+    const fmt = (v: number) => formatMapColorAxisLabel(cfg, v);
 
     axisGroup.append('text')
       .attr('x', x + barWidth + 4).attr('y', y + barHeight)
@@ -444,8 +461,7 @@ export class MapChart extends BaseSeries {
 
     const labelFontSize = (labels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const labelColor = this.autoLabelColor(labels.style?.color as string);
-    const formatFn = labels.formatter;
-    const fmt = (v: number) => formatFn ? formatFn.call({ value: v }) : String(Math.round(v));
+    const fmt = (v: number) => formatMapColorAxisLabel(cfg, v);
 
     axisGroup.append('text')
       .attr('x', x).attr('y', y + barHeight + 12)
@@ -482,7 +498,10 @@ export class MapChart extends BaseSeries {
     this.zoomBehavior = d3Zoom<SVGGElement, unknown>()
       .scaleExtent([1, maxZoom])
       .on('zoom', (event: any) => {
-        this.context.chartGroup.selectAll('.katucharts-mapzoom').attr('transform', event.transform);
+        const { x, y, k } = event.transform;
+        this.view.pan = { x: x / plotArea.width, y: y / plotArea.height, k };
+        this.mapTransform = String(event.transform);
+        this.context.chartGroup.selectAll('.katucharts-mapzoom').attr('transform', this.mapTransform);
       });
 
     const clipGroupSel = this.group.select('.katucharts-map-clip');
@@ -506,6 +525,14 @@ export class MapChart extends BaseSeries {
 
     if (enableButtons) {
       this.renderNavButtons(zoomTarget, cx, cy);
+    }
+
+    const { pan } = this.view;
+    if (pan) {
+      zoomTarget.call(
+        this.zoomBehavior.transform,
+        zoomIdentity.translate(pan.x * plotArea.width, pan.y * plotArea.height).scale(pan.k),
+      );
     }
   }
 
@@ -581,6 +608,8 @@ export class MapChart extends BaseSeries {
     this.globePathGen = pathGen;
 
     const radius = applyGlobeProjection(projection, plotArea);
+    if (this.view.rotate) projection.rotate(this.view.rotate);
+    this.globeRadius = radius;
 
     const options3d = cfg.options3d || {};
     const oceanColor = options3d.oceanColor ?? '#d4f1f9';
@@ -681,6 +710,9 @@ export class MapChart extends BaseSeries {
     this.group.call(dragBehavior as any);
     this.group.style('cursor', 'grab');
 
+    if (this.view.scale) projection.scale(radius * this.view.scale);
+    this.redrawGlobe();
+
     this.group.on('wheel', (event: WheelEvent) => {
       event.preventDefault();
       const currentScale = projection.scale();
@@ -722,6 +754,8 @@ export class MapChart extends BaseSeries {
     const proj = this.globeProjection;
     const [cx, cy] = proj.translate!();
     const r = proj.scale!();
+    this.view.rotate = proj.rotate();
+    this.view.scale = r / this.globeRadius;
 
     this.featurePaths.attr('d', this.globePathGen as any);
     this.mapGroup.selectAll('.katucharts-globe-graticule').attr('d', this.globePathGen as any);
@@ -741,6 +775,10 @@ export class MapChart extends BaseSeries {
         const c = this.globePathGen.centroid(d);
         return isFinite(c[0]) ? null : 'none';
       });
+
+    for (const other of this.context.allSeries ?? []) {
+      (other as unknown as Partial<GlobeLayer>).followGlobe?.(proj);
+    }
   }
 
   getDataExtents() {

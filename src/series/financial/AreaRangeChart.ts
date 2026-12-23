@@ -2,6 +2,7 @@ import { BaseSeries } from '../BaseSeries';
 import { area as d3area, line as d3line, curveLinear, curveCatmullRom, type CurveFactory } from 'd3-shape';
 import type { InternalSeriesConfig } from '../../types/options';
 import { ENTRY_DURATION, EASE_ENTRY } from '../../core/animationConstants';
+import { HoverManager } from '../../interaction/HoverManager';
 import { isGradientColor, resolveFillPaint } from '../../utils/gradient';
 
 export class AreaRangeChart extends BaseSeries {
@@ -36,26 +37,32 @@ export class AreaRangeChart extends BaseSeries {
     const lineColor = (this.config as any).lineColor || baseColor;
     const lineWidth = this.config.lineWidth ?? 1;
 
-    const validData = data.filter(d => {
-      const low = (d as any).low;
-      const high = (d as any).high ?? d.y;
-      return low !== undefined && low !== null && high !== undefined && high !== null;
-    });
+    const hasRange = (d: any): boolean => d.low != null && (d.high ?? d.y) != null;
+    const validData = data.filter(hasRange);
 
     if (validData.length === 0) return;
+
+    /** A point without a range leaves a gap in the band, unless nulls are connected. */
+    const drawn: any[] = this.config.connectNulls ? validData : data;
+    const edge = (y: (d: any) => number) => d3line<any>()
+      .defined(hasRange)
+      .x((d, i) => xVal(d, i))
+      .y(y)
+      .curve(this.getCurve());
 
     const xVal = (d: any, i: number) => xAxis.getPixelForValue(d.x ?? i);
     const lowVal = (d: any) => yAxis.getPixelForValue(d.low);
     const highVal = (d: any) => yAxis.getPixelForValue(d.high ?? d.y);
 
     const areaGen = d3area<any>()
+      .defined(hasRange)
       .x((d, i) => xVal(d, i))
       .y0(d => lowVal(d))
       .y1(d => highVal(d))
       .curve(this.getCurve());
 
     const areaPath = this.group.append('path')
-      .datum(validData)
+      .datum(drawn)
       .attr('class', 'katucharts-arearange-fill')
       .attr('d', areaGen)
       .attr('fill', fillColor)
@@ -63,28 +70,18 @@ export class AreaRangeChart extends BaseSeries {
       .attr('stroke', 'none');
 
     if (lineWidth > 0) {
-      const topLineGen = d3line<any>()
-        .x((d, i) => xVal(d, i))
-        .y(d => highVal(d))
-        .curve(this.getCurve());
-
-      const bottomLineGen = d3line<any>()
-        .x((d, i) => xVal(d, i))
-        .y(d => lowVal(d))
-        .curve(this.getCurve());
-
       this.group.append('path')
-        .datum(validData)
+        .datum(drawn)
         .attr('class', 'katucharts-arearange-line-top')
-        .attr('d', topLineGen)
+        .attr('d', edge(highVal))
         .attr('fill', 'none')
         .attr('stroke', lineColor)
         .attr('stroke-width', lineWidth);
 
       this.group.append('path')
-        .datum(validData)
+        .datum(drawn)
         .attr('class', 'katucharts-arearange-line-bottom')
-        .attr('d', bottomLineGen)
+        .attr('d', edge(lowVal))
         .attr('fill', 'none')
         .attr('stroke', lineColor)
         .attr('stroke-width', lineWidth);
@@ -94,6 +91,7 @@ export class AreaRangeChart extends BaseSeries {
       const midY = plotArea.height / 2;
 
       const flatArea = d3area<any>()
+        .defined(hasRange)
         .x((d, i) => xVal(d, i))
         .y0(() => midY)
         .y1(() => midY)
@@ -105,14 +103,9 @@ export class AreaRangeChart extends BaseSeries {
         .attr('d', areaGen);
 
       if (lineWidth > 0) {
-        const flatLine = d3line<any>()
-          .x((d, i) => xVal(d, i))
-          .y(() => midY)
-          .curve(this.getCurve());
-
-        const flatLinePath = flatLine(validData) || '';
-        const topLinePath = d3line<any>().x((d, i) => xVal(d, i)).y(d => highVal(d)).curve(this.getCurve())(validData) || '';
-        const bottomLinePath = d3line<any>().x((d, i) => xVal(d, i)).y(d => lowVal(d)).curve(this.getCurve())(validData) || '';
+        const flatLinePath = edge(() => midY)(drawn) || '';
+        const topLinePath = edge(highVal)(drawn) || '';
+        const bottomLinePath = edge(lowVal)(drawn) || '';
 
         this.group.select('.katucharts-arearange-line-top')
           .attr('d', flatLinePath)
@@ -129,6 +122,28 @@ export class AreaRangeChart extends BaseSeries {
     }
 
     this.setupHoverMarkers(validData, xVal, lowVal, highVal, baseColor);
+    /** A band linked to a line only accompanies it: the line takes the hover. */
+    if (this.config.enableMouseTracking !== false && !this.config.linkedTo) {
+      new HoverManager({
+        series: this,
+        group: this.group,
+        data: validData,
+        xAxis,
+        yAxis,
+        plotArea,
+        events: this.context.events,
+        haloSize: 0,
+        haloOpacity: 0,
+        markerRadius: 0,
+        hoverRadius: 0,
+        hoverLineWidth: 0,
+        cursor: this.config.cursor || 'pointer',
+        lineWidthPlus: 0,
+        baseLineWidth: lineWidth,
+        getY: (d: any) => d.high ?? d.y,
+        getColor: () => baseColor,
+      });
+    }
   }
 
   /**

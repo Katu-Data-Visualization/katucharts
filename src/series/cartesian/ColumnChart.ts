@@ -4,12 +4,15 @@
  * pointWidth, crisp pixel snapping, data labels, shadow, and animated updates.
  */
 
-import { select } from 'd3-selection';
+import { select, type EnterElement, type Selection } from 'd3-selection';
 import 'd3-transition';
 import { interpolate } from 'd3-interpolate';
-import { BaseSeries, brightenColor, staggerDelay } from '../BaseSeries';
+import { BaseSeries, brightenColor, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
-import { CategoryAxis } from '../../axis/Axis';
+import { correctFloat } from '../../utils/math';
+import { setAttr, setAttrs } from '../../utils/attrs';
+import { closestPointRange, pointSlotWidth } from './pointGeometry';
+import { stackedValues } from './stacking';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -19,7 +22,14 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 
+/** Distance from a bar's end to the centre of its value label. */
+const LABEL_GAP = 10;
+
 interface RectParams { x: number; y: number; w: number; h: number; }
+
+function rectAttrs({ x, y, w, h }: RectParams): Record<string, number> {
+  return { x, y, width: w, height: h };
+}
 
 function resolveBorderRadius(val: number | BorderRadiusOptions | undefined): number {
   if (val === undefined) return 4;
@@ -66,7 +76,10 @@ function roundedRectPathH(
 }
 
 export class ColumnChart extends BaseSeries {
-  protected isHorizontal = false;
+  /** Bars grow sideways when the axes are swapped. */
+  protected get isHorizontal(): boolean {
+    return !!this.context?.inverted;
+  }
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -87,153 +100,116 @@ export class ColumnChart extends BaseSeries {
 
     const { barWidth, barOffset, baseline } = this.computeBarGeometry();
     const stacking = this.config.stacking;
-    const stackOffsetsPos = this.context.stackOffsetsPos;
-    const stackOffsetsNeg = this.context.stackOffsetsNeg;
-    const offsetFor = (d: PointOptions): number =>
-      (((d.y ?? 0) < 0 ? stackOffsetsNeg?.get(d.x ?? 0) : stackOffsetsPos?.get(d.x ?? 0)) || 0);
-    const isPercent = stacking === 'percent';
+    const { top: getStackedY, base: getStackedBase } = stackedValues(this.context, this.config);
 
-    const percentTotals = isPercent ? this.context.stackTotals : undefined;
-
-    const getStackedY = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      const val = d.y ?? 0;
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return ((offset + val) / total) * 100;
-      }
-      return offset + val;
-    };
-
-    const getStackedBase = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return (offset / total) * 100;
-      }
-      return offset;
-    };
-
-    if (stacking) {
-      const totals = this.context.stackTotals;
-      for (const d of data) {
-        const xKey = d.x ?? 0;
-        if (totals) {
-          (d as any).total = totals.get(xKey) || 0;
-          (d as any).stackTotal = totals.get(xKey) || 0;
-          const t = totals.get(xKey) || 1;
-          (d as any).percentage = ((d.y ?? 0) / t) * 100;
-        }
-      }
-    }
+    if (stacking) this.assignStackTotals(data);
 
     const minPointLength = this.config.minPointLength ?? 0;
     const crisp = this.config.crisp !== false;
 
     const borderRadius = resolveBorderRadius(this.config.borderRadius);
 
-    if (stacking) {
-      const bars = this.group.selectAll('.katucharts-column')
-        .data(data)
-        .join('path')
-        .attr('class', 'katucharts-column')
-        .attr('stroke', (d: any) => d.borderColor || this.config.borderColor || this.autoBorderColor())
-        .attr('stroke-width', (d: any) => d.borderWidth ?? this.config.borderWidth ?? 1);
-      this.renderStackedBars(bars, data, barWidth, barOffset, getStackedY, getStackedBase, color, minPointLength, crisp, !!animate, borderRadius);
-      this.attachHoverEffects(bars, data);
-      this.renderColumnDataLabels(data, barWidth, barOffset, baseline, getStackedY, getStackedBase);
-      if (animate) this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
-      return;
-    }
-
-    const bars = this.group.selectAll('.katucharts-column')
+    this.reuseBars();
+    const bars = this.group.selectAll<SVGElement, PointOptions>('.katucharts-column')
       .data(data)
-      .join('rect')
-      .attr('class', 'katucharts-column')
-      .attr('rx', borderRadius)
-      .attr('stroke', (d: any) => (d as any).borderColor || this.config.borderColor || 'none')
-      .attr('stroke-width', (d: any) => (d as any).borderWidth ?? this.config.borderWidth ?? 0);
-
-    if (this.isHorizontal) {
-      this.renderHorizontalBars(bars, data, barWidth, barOffset, baseline, color, minPointLength, crisp, !!animate);
+      .join(enter => this.addBars(enter), update => update, exit => this.retire(exit).remove());
+    if (stacking) {
+      this.renderStackedBars(bars, data, barWidth, barOffset, getStackedY, getStackedBase, color, minPointLength, crisp, !!animate, borderRadius);
+      this.renderColumnDataLabels(data, barWidth, barOffset, baseline, getStackedY, getStackedBase);
     } else {
-      this.renderVerticalBars(bars, data, barWidth, barOffset, baseline, color, minPointLength, crisp, !!animate);
+      this.renderBars(bars, data, barWidth, barOffset, baseline, color, minPointLength, crisp, !!animate);
+      this.renderColumnDataLabels(data, barWidth, barOffset, baseline);
     }
 
-    this.attachHoverEffects(bars, data);
-    this.renderColumnDataLabels(data, barWidth, barOffset, baseline, stacking ? getStackedY : undefined, stacking ? getStackedBase : undefined);
-
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
-  private renderVerticalBars(
-    bars: any, data: PointOptions[], barWidth: number, barOffset: number,
-    baseline: number, color: string, minPointLength: number, crisp: boolean, animate: boolean
-  ): void {
-    const { xAxis, yAxis } = this.context;
-    const threshold = this.config.threshold ?? 0;
-    const negColor = this.config.negativeColor;
-
-    bars
-      .attr('x', (d: PointOptions) => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-      .attr('width', crisp ? Math.round(barWidth) : barWidth)
-      .attr('fill', (d: PointOptions, i: number) => this.getPointColor(d, i, color, negColor, threshold))
-      .attr('display', (d: PointOptions) => d.y == null ? 'none' : null);
-
-    if (animate) {
-      const dur = this.getEntryDuration();
-      bars
-        .attr('y', baseline)
-        .attr('height', 0)
-        .transition().duration(dur).ease(EASE_ENTRY)
-        .delay((_: any, i: number) => staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
-        .attr('y', (d: PointOptions) => this.getBarY(d, yAxis, baseline, minPointLength))
-        .attr('height', (d: PointOptions) => this.getBarHeight(d, yAxis, baseline, minPointLength));
-    } else {
-      bars
-        .attr('y', (d: PointOptions) => this.getBarY(d, yAxis, baseline, minPointLength))
-        .attr('height', (d: PointOptions) => this.getBarHeight(d, yAxis, baseline, minPointLength));
-    }
+  get isRepeatable(): boolean {
+    return true;
   }
 
-  private renderHorizontalBars(
-    bars: any, data: PointOptions[], barWidth: number, barOffset: number,
+  /** Draws the bars where they belong, in the elements that are there already. */
+  redraw(): void {
+    this.group.selectAll('.katucharts-leaving').remove();
+    this.group.selectAll('.katucharts-column').interrupt();
+    this.render();
+  }
+
+  /** Stacked bars are paths and the others rectangles, so a change of `stacking` starts them over; the rest take the cursor of the options. */
+  private reuseBars(): void {
+    const first = this.group.node()?.querySelector<SVGElement>('.katucharts-column');
+    if (!first) return;
+    const bars = this.group.selectAll('.katucharts-column');
+    if (first.nodeName !== this.barTag) bars.remove();
+    else if (first.style.cursor !== this.barCursor) bars.style('cursor', this.barCursor);
+  }
+
+  private get barTag(): 'path' | 'rect' {
+    return this.config.stacking ? 'path' : 'rect';
+  }
+
+  private addBars(enter: Selection<EnterElement, PointOptions, any, any>): Selection<SVGElement, PointOptions, any, any> {
+    const bars = enter.append<SVGElement>(this.barTag).attr('class', 'katucharts-column');
+    this.attachHoverEffects(bars);
+    return bars;
+  }
+
+  /** What a bar gets from its options, whatever its value. */
+  private styleBar(el: SVGElement, d: PointOptions): void {
+    const { stacking, borderColor, borderWidth } = this.config;
+    const point = d as any;
+    if (!stacking) setAttr(el, 'rx', resolveBorderRadius(this.config.borderRadius));
+    setAttrs(el, {
+      stroke: point.borderColor || borderColor || (stacking ? this.autoBorderColor() : 'none'),
+      'stroke-width': point.borderWidth ?? borderWidth ?? (stacking ? 1 : 0),
+    });
+  }
+
+  private get barCursor(): string {
+    return this.config.enableMouseTracking === false ? '' : this.config.cursor || 'pointer';
+  }
+
+  /** Rectangle of a bar that is not stacked. */
+  private barRect(
+    d: PointOptions, barWidth: number, barOffset: number, baseline: number, minPointLength: number, crisp: boolean
+  ): RectParams {
+    const { xAxis, yAxis } = this.context;
+    const across = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
+    const thickness = this.crispSize(barWidth, crisp);
+    const length = this.getBarHeight(d, yAxis, baseline, minPointLength);
+    return this.isHorizontal
+      ? { x: Math.min(baseline, yAxis.getPixelForValue(d.y ?? 0)), y: across, w: length, h: thickness }
+      : { x: across, y: this.getBarY(d, yAxis, baseline, minPointLength), w: thickness, h: length };
+  }
+
+  /** The same bar before it grows from the baseline. */
+  private flatRect(rect: RectParams, baseline: number): RectParams {
+    return this.isHorizontal ? { ...rect, x: baseline, w: 0 } : { ...rect, y: baseline, h: 0 };
+  }
+
+  private renderBars(
+    bars: Selection<SVGElement, PointOptions, any, any>, data: PointOptions[], barWidth: number, barOffset: number,
     baseline: number, color: string, minPointLength: number, crisp: boolean, animate: boolean
   ): void {
-    const { xAxis, yAxis } = this.context;
+    const { negativeColor } = this.config;
     const threshold = this.config.threshold ?? 0;
-    const negColor = this.config.negativeColor;
+    const rects = data.map(d => this.barRect(d, barWidth, barOffset, baseline, minPointLength, crisp));
 
-    bars
-      .attr('y', (d: PointOptions) =>
-        this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-      .attr('height', crisp ? Math.round(barWidth) : barWidth)
-      .attr('fill', (d: PointOptions, i: number) => this.getPointColor(d, i, color, negColor, threshold))
-      .attr('display', (d: PointOptions) => d.y == null ? 'none' : null);
+    bars.each((d, i, nodes) => {
+      this.styleBar(nodes[i], d);
+      setAttrs(nodes[i], rectAttrs(animate ? this.flatRect(rects[i], baseline) : rects[i]));
+      setAttr(nodes[i], 'fill', this.getPointColor(d, i, color, negativeColor, threshold));
+      setAttr(nodes[i], 'display', d.y == null ? 'none' : null);
+    });
 
     if (animate) {
-      const dur = this.getEntryDuration();
-      bars
-        .attr('x', baseline)
-        .attr('width', 0)
-        .transition().duration(dur).ease(EASE_ENTRY)
-        .delay((_: any, i: number) => staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
-        .attr('x', (d: PointOptions) => {
-          const py = yAxis.getPixelForValue(d.y ?? 0);
-          return Math.min(baseline, py);
-        })
-        .attr('width', (d: PointOptions) => {
-          const h = Math.abs(yAxis.getPixelForValue(d.y ?? 0) - baseline);
-          return Math.max(h, minPointLength);
-        });
-    } else {
-      bars
-        .attr('x', (d: PointOptions) => Math.min(baseline, yAxis.getPixelForValue(d.y ?? 0)))
-        .attr('width', (d: PointOptions) => Math.max(Math.abs(yAxis.getPixelForValue(d.y ?? 0) - baseline), minPointLength));
+      const [start, size] = this.isHorizontal ? ['x', 'width'] : ['y', 'height'];
+      bars.transition().duration(this.getEntryDuration()).ease(EASE_ENTRY)
+        .delay((_, i) => staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
+        .attr(start, (_, i) => rectAttrs(rects[i])[start])
+        .attr(size, (_, i) => rectAttrs(rects[i])[size]);
     }
   }
 
@@ -249,7 +225,10 @@ export class ColumnChart extends BaseSeries {
     const isBottom = seriesIdx === 0;
     const r = borderRadius ?? 0;
 
-    bars.attr('fill', (d: PointOptions, i: number) => this.getPointColor(d, i, color));
+    bars.each((d: PointOptions, i: number, nodes: ArrayLike<SVGPathElement>) => {
+      this.styleBar(nodes[i], d);
+      setAttr(nodes[i], 'fill', this.getPointColor(d, i, color));
+    });
 
     if (animate) {
       const dur = this.getEntryDuration();
@@ -276,8 +255,19 @@ export class ColumnChart extends BaseSeries {
       bars.each((d: PointOptions, i: number, nodes: ArrayLike<SVGPathElement>) => {
         const endP = this.computeStackedRectParams(d, data, barWidth, barOffset, getStackedY, getStackedBase, crisp, minPointLength);
         (d as any)._rectParams = endP;
-        select(nodes[i]).attr('d', this.rectParamsToPath(endP, r, isTop, isBottom));
+        setAttr(nodes[i], 'd', this.rectParamsToPath(endP, r, isTop, isBottom));
       });
+    }
+  }
+
+  private assignStackTotals(data: PointOptions[]): void {
+    const totals = this.context.stackTotals;
+    if (!totals) return;
+    for (const d of data) {
+      const total = totals.get(d.x ?? 0) || 0;
+      (d as any).total = total;
+      (d as any).stackTotal = total;
+      (d as any).percentage = ((d.y ?? 0) / (total || 1)) * 100;
     }
   }
 
@@ -299,6 +289,11 @@ export class ColumnChart extends BaseSeries {
     return crisp ? Math.round(v) : v;
   }
 
+  /** Rounds a bar's thickness, never down to nothing: dense columns stay 1px wide. */
+  private crispSize(size: number, crisp: boolean): number {
+    return crisp && size > 0 ? Math.max(1, Math.round(size)) : size;
+  }
+
   private computeStackedRectParams(
     d: PointOptions, data: PointOptions[],
     barWidth: number, barOffset: number,
@@ -309,13 +304,13 @@ export class ColumnChart extends BaseSeries {
     const { xAxis, yAxis } = this.context;
     if (this.isHorizontal) {
       const y = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const h = crisp ? Math.round(barWidth) : barWidth;
+      const h = this.crispSize(barWidth, crisp);
       const xPos = Math.min(yAxis.getPixelForValue(getStackedY(d)), yAxis.getPixelForValue(getStackedBase(d)));
       const w = Math.max(Math.abs(yAxis.getPixelForValue(getStackedY(d)) - yAxis.getPixelForValue(getStackedBase(d))), minPointLength);
       return { x: xPos, y, w, h };
     } else {
       const x = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const w = crisp ? Math.round(barWidth) : barWidth;
+      const w = this.crispSize(barWidth, crisp);
       const yPos = Math.min(yAxis.getPixelForValue(getStackedY(d)), yAxis.getPixelForValue(getStackedBase(d)));
       const h = Math.max(Math.abs(yAxis.getPixelForValue(getStackedY(d)) - yAxis.getPixelForValue(getStackedBase(d))), minPointLength);
       return { x, y: yPos, w, h };
@@ -331,12 +326,12 @@ export class ColumnChart extends BaseSeries {
     const { xAxis, yAxis } = this.context;
     if (this.isHorizontal) {
       const y = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const h = crisp ? Math.round(barWidth) : barWidth;
+      const h = this.crispSize(barWidth, crisp);
       const xBase = yAxis.getPixelForValue(getStackedBase(d));
       return { x: xBase, y, w: 0.1, h };
     } else {
       const x = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const w = crisp ? Math.round(barWidth) : barWidth;
+      const w = this.crispSize(barWidth, crisp);
       const yBase = yAxis.getPixelForValue(getStackedBase(d));
       return { x, y: yBase, w, h: 0.1 };
     }
@@ -349,20 +344,20 @@ export class ColumnChart extends BaseSeries {
   }
 
   animateUpdate(duration: number): void {
-    const stacking = this.config.stacking;
-    if (stacking) {
+    this.reuseBars();
+    if (this.config.stacking) {
       this.updateStackedBars(duration);
       return;
     }
 
-    const { xAxis, yAxis, plotArea } = this.context;
     const color = this.getColor();
     const data = this.data;
     const { barWidth, barOffset, baseline } = this.computeBarGeometry();
     const minPointLength = this.config.minPointLength ?? 0;
     const crisp = this.config.crisp !== false;
+    const { negativeColor } = this.config;
     const threshold = this.config.threshold ?? 0;
-    const negColor = this.config.negativeColor;
+    const fill = (d: PointOptions, i: number) => this.getPointColor(d, i, color, negativeColor, threshold);
 
     /**
      * Ranked updates (dataSorting.matchByName) key the join by point name so a
@@ -375,54 +370,27 @@ export class ColumnChart extends BaseSeries {
       ? (d: PointOptions, i: number) => String(d.name ?? i)
       : undefined;
 
-    const bars = keyFn
-      ? this.group.selectAll<SVGRectElement, PointOptions>('.katucharts-column').data(data, keyFn)
-      : this.group.selectAll<SVGRectElement, PointOptions>('.katucharts-column').data(data);
+    const current = this.group.selectAll<SVGElement, PointOptions>('.katucharts-column');
+    const bars = keyFn ? current.data(data, keyFn) : current.data(data);
+    const rects = data.map(d => this.barRect(d, barWidth, barOffset, baseline, minPointLength, crisp));
 
-    const enter = bars.enter().append('rect')
-      .attr('class', 'katucharts-column')
-      .attr('rx', resolveBorderRadius(this.config.borderRadius))
-      .attr('fill', (d, i) => this.getPointColor(d, i, color, negColor, threshold))
-      .attr('display', (d: PointOptions) => d.y == null ? 'none' : null)
-      .attr('stroke', this.config.borderColor || 'none')
-      .attr('stroke-width', this.config.borderWidth ?? 0);
+    const enter = this.addBars(bars.enter()).each((d, i, nodes) => {
+      setAttrs(nodes[i], { ...rectAttrs(this.flatRect(rects[i], baseline)), fill: fill(d, i) });
+    });
 
-    if (!this.isHorizontal) {
-      enter
-        .attr('x', d => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('width', crisp ? Math.round(barWidth) : barWidth)
-        .attr('y', baseline)
-        .attr('height', 0);
-    } else {
-      enter
-        .attr('y', d => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('height', crisp ? Math.round(barWidth) : barWidth)
-        .attr('x', baseline)
-        .attr('width', 0);
-    }
+    const merged = enter.merge(bars).each((d, i, nodes) => {
+      this.styleBar(nodes[i], d);
+      setAttr(nodes[i], 'display', d.y == null ? 'none' : null);
+    });
+    merged.transition().duration(duration)
+      .attr('x', (_, i) => rects[i].x)
+      .attr('y', (_, i) => rects[i].y)
+      .attr('width', (_, i) => rects[i].w)
+      .attr('height', (_, i) => rects[i].h)
+      .attr('fill', fill);
 
-    const merged = enter.merge(bars);
-    merged.attr('display', (d: PointOptions) => d.y == null ? 'none' : null);
+    this.retire(bars.exit<PointOptions>()).transition().duration(duration).attr('opacity', 0).remove();
 
-    if (this.isHorizontal) {
-      merged.transition().duration(duration)
-        .attr('y', (d) => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('height', crisp ? Math.round(barWidth) : barWidth)
-        .attr('x', d => Math.min(baseline, yAxis.getPixelForValue(d.y ?? 0)))
-        .attr('width', d => Math.max(Math.abs(yAxis.getPixelForValue(d.y ?? 0) - baseline), minPointLength))
-        .attr('fill', (d, i) => this.getPointColor(d, i, color, negColor, threshold));
-    } else {
-      merged.transition().duration(duration)
-        .attr('x', d => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('width', crisp ? Math.round(barWidth) : barWidth)
-        .attr('y', d => this.getBarY(d, yAxis, baseline, minPointLength))
-        .attr('height', d => this.getBarHeight(d, yAxis, baseline, minPointLength))
-        .attr('fill', (d, i) => this.getPointColor(d, i, color, negColor, threshold));
-    }
-
-    bars.exit().transition().duration(duration).attr('opacity', 0).remove();
-
-    this.attachHoverEffects(this.group.selectAll('.katucharts-column'), data);
     if (sorting?.enabled) {
       this.animateSortedDataLabels(data, barWidth, barOffset, duration);
     } else {
@@ -469,10 +437,12 @@ export class ColumnChart extends BaseSeries {
       .remove();
 
     const visible = data.filter(d => d.y != null);
+    const baseline = yAxis.getPixelForValue(this.config.threshold ?? 0);
+    const growsBack = (d: PointOptions): boolean => yAxis.getPixelForValue(d.y ?? 0) < baseline;
     const labelX = (d: PointOptions): number => {
       if (horizontal) {
         const end = yAxis.getPixelForValue(d.y ?? 0);
-        return Math.min(end + 6, plotW - 4) + (dlConfig.x ?? 0);
+        return (growsBack(d) ? Math.max(end - 6, 4) : Math.min(end + 6, plotW - 4)) + (dlConfig.x ?? 0);
       }
       return xAxis.getPixelForValue(d.x ?? 0) + barOffset + barWidth / 2 + (dlConfig.x ?? 0);
     };
@@ -491,7 +461,7 @@ export class ColumnChart extends BaseSeries {
     const entering = labels.enter().append('text')
       .attr('x', d => labelX(d))
       .attr('y', d => labelY(d))
-      .attr('text-anchor', horizontal ? 'start' : 'middle')
+      .attr('text-anchor', d => (horizontal ? (growsBack(d) ? 'end' : 'start') : 'middle'))
       .attr('dominant-baseline', 'central')
       .attr('opacity', 0)
       .each(function (d, i) {
@@ -506,6 +476,7 @@ export class ColumnChart extends BaseSeries {
     labels.transition().duration(duration)
       .attr('x', d => labelX(d))
       .attr('y', d => labelY(d))
+      .attr('text-anchor', d => (horizontal ? (growsBack(d) ? 'end' : 'start') : 'middle'))
       .attr('opacity', 1)
       .tween('text', function (d) {
         const node = this;
@@ -517,7 +488,7 @@ export class ColumnChart extends BaseSeries {
           return () => undefined;
         }
         const prev = parseFloat(node.getAttribute('data-value') || '0');
-        const next = d.y ?? 0;
+        const next = correctFloat(d.y ?? 0);
         const decimals = (String(next).split('.')[1] || '').length;
         return (t: number) => {
           const current = prev + (next - prev) * t;
@@ -534,51 +505,12 @@ export class ColumnChart extends BaseSeries {
     const color = this.getColor();
     const data = this.data;
     const { barWidth, barOffset, baseline } = this.computeBarGeometry();
-    const stacking = this.config.stacking;
-    const stackOffsetsPos = this.context.stackOffsetsPos;
-    const stackOffsetsNeg = this.context.stackOffsetsNeg;
-    const offsetFor = (d: PointOptions): number =>
-      (((d.y ?? 0) < 0 ? stackOffsetsNeg?.get(d.x ?? 0) : stackOffsetsPos?.get(d.x ?? 0)) || 0);
-    const isPercent = stacking === 'percent';
     const crisp = this.config.crisp !== false;
     const borderRadius = resolveBorderRadius(this.config.borderRadius);
     const minPointLength = this.config.minPointLength ?? 0;
 
-    const percentTotals = isPercent ? this.context.stackTotals : undefined;
-
-    const getStackedY = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      const val = d.y ?? 0;
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return ((offset + val) / total) * 100;
-      }
-      return offset + val;
-    };
-
-    const getStackedBase = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return (offset / total) * 100;
-      }
-      return offset;
-    };
-
-    if (stacking) {
-      const totals = this.context.stackTotals;
-      for (const d of data) {
-        const xKey = d.x ?? 0;
-        if (totals) {
-          (d as any).total = totals.get(xKey) || 0;
-          (d as any).stackTotal = totals.get(xKey) || 0;
-          const t = totals.get(xKey) || 1;
-          (d as any).percentage = ((d.y ?? 0) / t) * 100;
-        }
-      }
-    }
+    const { top: getStackedY, base: getStackedBase } = stackedValues(this.context, this.config);
+    this.assignStackTotals(data);
 
     const totalSeries = this.context.totalSeriesOfType || 1;
     const seriesIdx = this.context.indexInType || 0;
@@ -586,11 +518,12 @@ export class ColumnChart extends BaseSeries {
     const isBottom = seriesIdx === 0;
     const r = borderRadius;
 
-    const bars = this.group.selectAll<SVGPathElement, PointOptions>('.katucharts-column')
+    const bars = this.group.selectAll<SVGElement, PointOptions>('.katucharts-column')
       .data(data);
 
-    bars.each((d: PointOptions, i: number, nodes: ArrayLike<SVGPathElement>) => {
+    bars.each((d, i, nodes) => {
       const el = select(nodes[i]);
+      this.styleBar(nodes[i], d);
       const newP = this.computeStackedRectParams(d, data, barWidth, barOffset, getStackedY, getStackedBase, crisp, minPointLength);
       const oldP: RectParams = (d as any)._rectParams || newP;
       (d as any)._rectParams = newP;
@@ -608,59 +541,50 @@ export class ColumnChart extends BaseSeries {
         .attr('fill', this.getPointColor(d, i, color));
     });
 
-    bars.enter().append('path')
-      .attr('class', 'katucharts-column')
-      .attr('stroke', (d: any) => d.borderColor || this.config.borderColor || this.autoBorderColor())
-      .attr('stroke-width', (d: any) => d.borderWidth ?? this.config.borderWidth ?? 1)
-      .attr('fill', (d: PointOptions, i: number) => this.getPointColor(d, i, color))
-      .each((d: PointOptions, i: number, nodes: ArrayLike<SVGPathElement>) => {
-        const endP = this.computeStackedRectParams(d, data, barWidth, barOffset, getStackedY, getStackedBase, crisp, minPointLength);
-        (d as any)._rectParams = endP;
-        select(nodes[i]).attr('d', this.rectParamsToPath(endP, r, isTop, isBottom));
-      });
+    this.addBars(bars.enter()).each((d, i, nodes) => {
+      const endP = this.computeStackedRectParams(d, data, barWidth, barOffset, getStackedY, getStackedBase, crisp, minPointLength);
+      (d as any)._rectParams = endP;
+      this.styleBar(nodes[i], d);
+      setAttrs(nodes[i], { d: this.rectParamsToPath(endP, r, isTop, isBottom), fill: this.getPointColor(d, i, color) });
+    });
 
-    bars.exit().transition().duration(duration).attr('opacity', 0).remove();
+    this.retire(bars.exit<PointOptions>()).transition().duration(duration).attr('opacity', 0).remove();
 
     this.group.selectAll('.katucharts-data-labels').remove();
-    this.attachHoverEffects(this.group.selectAll('.katucharts-column'), data);
     this.renderColumnDataLabels(data, barWidth, barOffset, baseline, getStackedY, getStackedBase);
   }
 
+  getPointRange(): number | undefined {
+    const configured = this.config.pointRange;
+    return configured !== undefined && configured > 0 ? configured : closestPointRange(this.data);
+  }
+
+  /** Pixels available to all the bars that share one x value. */
+  protected getSlotWidth(): number {
+    return pointSlotWidth(this.context, this.data, this.config.pointRange);
+  }
+
+  /** Pixels from the centre of an x value to the centre of this series' bar there. */
+  getBarCenterOffset(): number {
+    const { barOffset, barWidth } = this.computeBarGeometry();
+    return barOffset + barWidth / 2;
+  }
+
   protected computeBarGeometry() {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { yAxis, plotArea } = this.context;
     const stacked = !!this.config.stacking;
-    const totalInGroup = stacked ? 1 : (this.config.grouping !== false) ? (this.context.totalSeriesOfType || 1) : 1;
-    const indexInGroup = stacked ? 0 : (this.config.grouping !== false) ? (this.context.indexInType || 0) : 0;
+    const grouping = this.config.grouping !== false;
+    const totalInGroup = grouping
+      ? ((stacked ? this.context.stackGroupCount : this.context.totalSeriesOfType) || 1) : 1;
+    const indexInGroup = grouping
+      ? ((stacked ? this.context.stackGroupIndex : this.context.indexInType) || 0) : 0;
     const groupPadding = this.config.groupPadding ?? 0.2;
     const pointPadding = this.config.pointPadding ?? 0.1;
 
-    let groupWidth: number;
-    if (xAxis instanceof CategoryAxis) {
-      groupWidth = (xAxis as any).getBandwidth();
-    } else if (this.isHorizontal) {
-      groupWidth = plotArea.height / Math.max(this.data.length, 1);
-    } else if (this.config.pointRange !== undefined && this.config.pointRange > 0) {
-      groupWidth = Math.abs(
-        xAxis.getPixelForValue(this.config.pointRange) - xAxis.getPixelForValue(0)
-      );
-    } else {
-      const data = this.data;
-      const evenFallback = plotArea.width / Math.max(data.length, 1) * (1 - groupPadding * 2);
-      if (data.length > 1) {
-        /**
-         * Derive the band from the gap between the first two x values, but fall
-         * back to an even split when that gap is ~0 — otherwise identical or
-         * duplicate leading x values collapse every bar to zero width.
-         */
-        const step = Math.abs(xAxis.getPixelForValue(data[1]?.x ?? 1) - xAxis.getPixelForValue(data[0]?.x ?? 0)) * (1 - groupPadding * 2);
-        groupWidth = step > 0.5 ? step : evenFallback;
-      } else {
-        groupWidth = evenFallback;
-      }
-    }
+    const groupWidth = this.getSlotWidth();
 
     const effectiveGroupPadding = stacked ? 0 : groupPadding;
-    const effectivePointPadding = stacked ? 0 : pointPadding;
+    const effectivePointPadding = stacked && totalInGroup === 1 ? 0 : pointPadding;
 
     /**
      * The group's usable span (band minus group padding), and the per-series
@@ -748,7 +672,7 @@ export class ColumnChart extends BaseSeries {
     const stacked = !!getStackedY;
     /**
      * Stacked columns place their value inside each segment (centred) by default,
-     * matching the conventional behaviour; unstacked columns label above the bar.
+     * matching the conventional behaviour; unstacked columns label past the bar's end.
      */
     const inside = dlConfig.inside ?? stacked;
 
@@ -768,6 +692,11 @@ export class ColumnChart extends BaseSeries {
           const end = segEnd(d);
           const outsidePad = 6;
           const insidePad = 10;
+          if (end < baseline) {
+            return end - outsidePad - textWidth >= 0
+              ? { x: end - outsidePad, anchor: 'end' as const }
+              : { x: Math.min(end + insidePad, plotW - textWidth - 2), anchor: 'start' as const };
+          }
           if (end + outsidePad + textWidth <= plotW) {
             return { x: end + outsidePad, anchor: 'start' as const };
           }
@@ -791,23 +720,36 @@ export class ColumnChart extends BaseSeries {
         return inside ? (segEnd(d) + segStart(d)) / 2 : segEnd(d);
       },
       horizontalPlacement,
-      (this.isHorizontal || inside) ? 0 : -10
+      (d) => {
+        if (this.isHorizontal || inside) return 0;
+        /** A bar that hangs from its baseline takes the label under its end, if it fits in the plot. */
+        const end = segEnd(d);
+        const { height } = this.context.plotArea;
+        return end > baseline && end + 2 * LABEL_GAP <= height ? LABEL_GAP : -LABEL_GAP;
+      }
     );
   }
 
-  protected attachHoverEffects(bars: any, data: PointOptions[]): void {
-    if (this.config.enableMouseTracking === false) return;
+  /** Bars keep their element over updates, so the handlers read the options and data of the moment. */
+  protected hoverPoint(d: PointOptions) {
+    const { xAxis, yAxis, inverted } = this.context;
+    const cx = xAxis.getPixelForValue(d.x ?? 0);
+    const cy = yAxis.getPixelForValue(stackedValues(this.context, this.config).top(d));
+    return { point: d, index: this.data.indexOf(d), plotX: inverted ? cy : cx, plotY: inverted ? cx : cy };
+  }
 
-    const { xAxis, yAxis } = this.context;
-    const isStacked = !!this.config.stacking;
-    const brightness = this.config.states?.hover?.brightness ?? (isStacked ? 0.2 : 0.1);
-    const hoverColor = this.config.states?.hover?.color;
-    const hoverBorderColor = this.config.states?.hover?.borderColor;
-    const hoverBorderWidth = this.config.states?.hover?.borderWidth;
-
+  protected attachHoverEffects(bars: any): void {
     bars
-      .style('cursor', this.config.cursor || 'pointer')
+      .style('cursor', this.barCursor)
       .on('mouseover', (event: MouseEvent, d: PointOptions) => {
+        if (this.config.enableMouseTracking === false) return;
+        const isStacked = !!this.config.stacking;
+        const hoverState = this.config.states?.hover;
+        const brightness = hoverState?.brightness ?? (isStacked ? 0.2 : 0.1);
+        const hoverColor = hoverState?.color;
+        const hoverBorderColor = hoverState?.borderColor;
+        const hoverBorderWidth = hoverState?.borderWidth;
+
         const target = event.currentTarget as SVGRectElement;
         const origFill = target.getAttribute('fill') || '';
 
@@ -841,19 +783,12 @@ export class ColumnChart extends BaseSeries {
           tween.style('stroke', '#ffffff').style('stroke-width', '2');
         }
 
-        const i = data.indexOf(d);
-        const cx = xAxis.getPixelForValue(d.x ?? 0);
-        const cy = yAxis.getPixelForValue(d.y ?? 0);
-        const inv = this.context.inverted;
-        this.context.events.emit('point:mouseover', {
-          point: d, index: i, series: this, event,
-          plotX: inv ? cy : cx, plotY: inv ? cx : cy,
-        });
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
+        this.startHover(target, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
+        if (this.config.enableMouseTracking === false) return;
         const target = event.currentTarget as SVGRectElement;
+        const isStacked = !!this.config.stacking;
         const origFill = target.getAttribute('data-orig-fill') || '';
         const targetSel = select(target).interrupt('hover');
         const tween = targetSel.transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER);
@@ -885,13 +820,12 @@ export class ColumnChart extends BaseSeries {
           }
         });
 
-        const i = data.indexOf(d);
+        this.hovered = null;
+        const i = this.data.indexOf(d);
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
-        const i = data.indexOf(d);
+        const i = this.data.indexOf(d);
         if (!this.firePointClick(d, i, event)) return;
 
         const target = event.currentTarget as SVGRectElement;
@@ -902,5 +836,16 @@ export class ColumnChart extends BaseSeries {
 }
 
 export class BarChart extends ColumnChart {
-  protected isHorizontal = true;
+  protected get isHorizontal(): boolean {
+    return true;
+  }
+
+  getPointRange(): number | undefined {
+    return undefined;
+  }
+
+  protected getSlotWidth(): number {
+    const bandwidth = (this.context.xAxis as { getBandwidth?: () => number }).getBandwidth?.();
+    return bandwidth ?? this.context.plotArea.height / Math.max(this.data.length, 1);
+  }
 }

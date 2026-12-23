@@ -3,8 +3,10 @@
  * and O's (falling prices) based on box-size quantized price movements.
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
+import { correctFloat } from '../../utils/math';
+import { pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -15,6 +17,9 @@ import {
 
 /** Above this many unit boxes across the price range, an unset boxSize is derived. */
 const MAX_AUTO_BOXES = 10000;
+
+/** Above this many boxes across the price range, a configured boxSize is a mistake that would freeze the page. */
+const MAX_BOXES_PER_COLUMN = 100000;
 
 interface PnFColumn {
   index: number;
@@ -46,57 +51,52 @@ export class PointAndFigureChart extends BaseSeries {
 
     const boxSize = this.boxSize = this.resolveBoxSize(closes);
     const reversalBoxes = (this.config as any).reversalAmount ?? 3;
-    const reversalAmount = reversalBoxes * boxSize;
 
     this.columns = [];
     if (closes.length < 2) return;
 
-    const quantize = (price: number) => Math.floor(price / boxSize) * boxSize;
+    /** Prices are counted in whole boxes; the tolerance absorbs 0.3 / 0.1 = 2.9999999999999996. */
+    const toBox = (price: number) => Math.floor(price / boxSize + 1e-9);
+    const toPrice = (box: number) => correctFloat(box * boxSize);
 
     let direction: 'X' | 'O' = closes[1] >= closes[0] ? 'X' : 'O';
-    let currentHigh = quantize(closes[0]) + boxSize;
-    let currentLow = quantize(closes[0]);
+    /** Lowest box of the column, and the one just above its highest. */
+    let low = toBox(closes[0]);
+    let high = low + 1;
     let colIndex = 0;
 
-    const buildBoxes = (low: number, high: number): number[] => {
-      const boxes: number[] = [];
-      for (let p = low; p < high; p += boxSize) {
-        boxes.push(p);
-      }
-      return boxes;
-    };
-
     const finalizeColumn = () => {
+      const boxes: number[] = [];
+      for (let box = low; box < high; box++) boxes.push(toPrice(box));
       this.columns.push({
         index: colIndex++,
         direction,
-        startPrice: direction === 'X' ? currentLow : currentHigh,
-        endPrice: direction === 'X' ? currentHigh : currentLow,
-        boxes: buildBoxes(currentLow, currentHigh),
+        startPrice: toPrice(direction === 'X' ? low : high),
+        endPrice: toPrice(direction === 'X' ? high : low),
+        boxes,
       });
     };
 
     for (let i = 1; i < closes.length; i++) {
-      const price = closes[i];
-      const qPrice = quantize(price);
+      const box = toBox(closes[i]);
 
       if (direction === 'X') {
-        if (qPrice + boxSize > currentHigh) {
-          currentHigh = qPrice + boxSize;
-        } else if (currentHigh - qPrice >= reversalAmount) {
+        if (box >= high) {
+          high = box + 1;
+        } else if (high - 1 - box >= reversalBoxes) {
           finalizeColumn();
           direction = 'O';
-          currentHigh = currentHigh - boxSize;
-          currentLow = qPrice;
+          high -= 1;
+          low = box;
         }
       } else {
-        if (qPrice < currentLow) {
-          currentLow = qPrice;
-        } else if (qPrice - currentLow >= reversalAmount) {
+        if (box < low) {
+          low = box;
+        } else if (box - low >= reversalBoxes) {
           finalizeColumn();
           direction = 'X';
-          currentLow = currentLow + boxSize;
-          currentHigh = qPrice + boxSize;
+          low += 1;
+          high = box + 1;
         }
       }
     }
@@ -105,19 +105,20 @@ export class PointAndFigureChart extends BaseSeries {
   }
 
   /**
-   * A configured boxSize is used as given (at least 1). Without one, prices whose
+   * A configured boxSize is used as given, unless it would build more than
+   * MAX_BOXES_PER_COLUMN boxes in one column. Without one, prices whose
    * range spans more than MAX_AUTO_BOXES unit boxes get a nice step of about
    * 1/100 of the range, since every box becomes an element and a unit box on large
    * prices would build millions of them.
    */
   private resolveBoxSize(closes: number[]): number {
-    const configured = (this.config as any).boxSize;
-    if (configured != null) return Math.max(1, configured);
-    if (closes.length === 0) return 1;
+    const configured = Number((this.config as any).boxSize);
+    if (closes.length === 0) return configured > 0 ? configured : 1;
     let lo = Infinity;
     let hi = -Infinity;
     for (const c of closes) { if (c < lo) lo = c; if (c > hi) hi = c; }
     const range = hi - lo;
+    if (Number.isFinite(configured) && configured > 0 && range / configured <= MAX_BOXES_PER_COLUMN) return configured;
     if (!(range > MAX_AUTO_BOXES)) return 1;
     const raw = range / 100;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -125,7 +126,7 @@ export class PointAndFigureChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis } = this.context;
     const animate = this.context.animate;
     const columns = this.columns;
 
@@ -135,7 +136,7 @@ export class PointAndFigureChart extends BaseSeries {
     const upColor = (this.config as any).upColor || '#2f7ed8';
     const downColor = (this.config as any).downColor || this.config.color || '#f45b5b';
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
-    const fontSize = Math.max(8, Math.min(16, plotArea.width / Math.max(1, columns.length) * 0.6));
+    const fontSize = Math.max(8, Math.min(16, pointSlotWidth(this.context, columns.map(c => ({ x: c.index })), 1) * 0.6));
 
     const columnGroups: any[] = [];
     let totalBoxIndex = 0;
@@ -228,12 +229,17 @@ export class PointAndFigureChart extends BaseSeries {
 
     if (animate) {
       const totalBoxes = this.getTotalBoxCount();
-      this.emitAfterAnimate(ENTRY_DURATION + totalBoxes * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(totalBoxes, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
   private getTotalBoxCount(): number {
     return this.columns.reduce((sum, col) => sum + col.boxes.length, 0);
+  }
+
+  /** Columns sit one x unit apart, whatever the x of the prices. */
+  getPointRange(): number | undefined {
+    return 1;
   }
 
   getDataExtents() {

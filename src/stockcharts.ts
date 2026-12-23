@@ -1,24 +1,26 @@
 /**
- * KatuCharts Stock Chart entrypoint — adds navigator, range selector, data grouping.
+ * Stock chart factory — a chart with navigator, range selector, shared tooltip
+ * and a datetime x-axis enabled by default.
  */
 
-import { KatuCharts, Chart } from './index';
-import type { KatuChartsOptions } from './types/options';
+import { Chart } from './core/Chart';
+import type { AxisOptions, KatuChartsOptions } from './types/options';
 import { deepMerge } from './utils/deepMerge';
 
 const stockDefaults: Partial<KatuChartsOptions> = {
   navigator: { enabled: true },
   rangeSelector: { enabled: true },
   tooltip: { shared: true },
-  xAxis: { type: 'datetime' as const },
 };
+
+function withDatetimeType(axis?: AxisOptions): AxisOptions {
+  return axis?.type || axis?.categories ? axis : { ...axis, type: 'datetime' };
+}
 
 export function stockChart(containerOrId: string | HTMLElement, options: KatuChartsOptions): Chart {
   const merged = deepMerge({} as any, stockDefaults, options) as KatuChartsOptions;
+  merged.xAxis = Array.isArray(merged.xAxis)
+    ? merged.xAxis.map(withDatetimeType)
+    : withDatetimeType(merged.xAxis);
   return new Chart(containerOrId, merged);
 }
-
-(KatuCharts as any).stockChart = stockChart;
-
-export default KatuCharts;
-export { KatuCharts, Chart };
