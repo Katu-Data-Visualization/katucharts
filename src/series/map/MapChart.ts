@@ -1,6 +1,7 @@
 import { geoGraticule, type GeoProjection } from 'd3-geo';
 import {
   createMapProjection, applyGlobeProjection, isGlobeProjection,
+  type BaseMap, type GlobeLayer, type MapView,
 } from './mapProjection';
 import { scaleLinear, scaleLog } from 'd3-scale';
 import {
@@ -10,7 +11,7 @@ import {
 } from 'd3-scale-chromatic';
 import { interpolateRgb } from 'd3-interpolate';
 import { select } from 'd3-selection';
-import { zoom as d3Zoom, type ZoomBehavior } from 'd3-zoom';
+import { zoom as d3Zoom, zoomIdentity, type ZoomBehavior } from 'd3-zoom';
 import { drag as d3Drag } from 'd3-drag';
 import { color as d3Color } from 'd3-color';
 import { timer as d3Timer, type Timer } from 'd3-timer';
@@ -42,7 +43,7 @@ const colorSchemeMap: Record<string, (t: number) => string> = {
   'inferno': interpolateInferno,
 };
 
-export class MapChart extends BaseSeries {
+export class MapChart extends BaseSeries implements BaseMap {
   private zoomBehavior: ZoomBehavior<SVGGElement, unknown> | null = null;
   private mapGroup: any = null;
   private featurePaths: any = null;
@@ -50,10 +51,25 @@ export class MapChart extends BaseSeries {
   private colorScale!: (v: number) => string;
   private globeProjection: GeoProjection | null = null;
   private globePathGen: any = null;
+  private globeRadius = 1;
   private autoRotateTimer: Timer | null = null;
+  private view: MapView = { key: '' };
+  private mapTransform: string | null = null;
 
   constructor(config: InternalSeriesConfig) {
     super(config);
+  }
+
+  protected viewState(): object {
+    return { view: this.view };
+  }
+
+  getGlobe(): GeoProjection | null {
+    return this.globeProjection;
+  }
+
+  getMapTransform(): string | null {
+    return this.mapTransform;
   }
 
   destroy(): void {
@@ -81,6 +97,9 @@ export class MapChart extends BaseSeries {
 
     const { projection, pathGen, features, projName } =
       createMapProjection(mapData, cfg.projection, plotArea, cfg.mapDataObject);
+
+    const viewKey = `${JSON.stringify(cfg.projection ?? null)}|${features.length}`;
+    if (this.view.key !== viewKey) this.view = { key: viewKey };
 
     this.dataMap.clear();
     const joinBy = cfg.joinBy || ['hc-key', 'code'];
@@ -479,7 +498,10 @@ export class MapChart extends BaseSeries {
     this.zoomBehavior = d3Zoom<SVGGElement, unknown>()
       .scaleExtent([1, maxZoom])
       .on('zoom', (event: any) => {
-        this.context.chartGroup.selectAll('.katucharts-mapzoom').attr('transform', event.transform);
+        const { x, y, k } = event.transform;
+        this.view.pan = { x: x / plotArea.width, y: y / plotArea.height, k };
+        this.mapTransform = String(event.transform);
+        this.context.chartGroup.selectAll('.katucharts-mapzoom').attr('transform', this.mapTransform);
       });
 
     const clipGroupSel = this.group.select('.katucharts-map-clip');
@@ -503,6 +525,14 @@ export class MapChart extends BaseSeries {
 
     if (enableButtons) {
       this.renderNavButtons(zoomTarget, cx, cy);
+    }
+
+    const { pan } = this.view;
+    if (pan) {
+      zoomTarget.call(
+        this.zoomBehavior.transform,
+        zoomIdentity.translate(pan.x * plotArea.width, pan.y * plotArea.height).scale(pan.k),
+      );
     }
   }
 
@@ -578,6 +608,8 @@ export class MapChart extends BaseSeries {
     this.globePathGen = pathGen;
 
     const radius = applyGlobeProjection(projection, plotArea);
+    if (this.view.rotate) projection.rotate(this.view.rotate);
+    this.globeRadius = radius;
 
     const options3d = cfg.options3d || {};
     const oceanColor = options3d.oceanColor ?? '#d4f1f9';
@@ -678,6 +710,9 @@ export class MapChart extends BaseSeries {
     this.group.call(dragBehavior as any);
     this.group.style('cursor', 'grab');
 
+    if (this.view.scale) projection.scale(radius * this.view.scale);
+    this.redrawGlobe();
+
     this.group.on('wheel', (event: WheelEvent) => {
       event.preventDefault();
       const currentScale = projection.scale();
@@ -719,6 +754,8 @@ export class MapChart extends BaseSeries {
     const proj = this.globeProjection;
     const [cx, cy] = proj.translate!();
     const r = proj.scale!();
+    this.view.rotate = proj.rotate();
+    this.view.scale = r / this.globeRadius;
 
     this.featurePaths.attr('d', this.globePathGen as any);
     this.mapGroup.selectAll('.katucharts-globe-graticule').attr('d', this.globePathGen as any);
@@ -738,6 +775,10 @@ export class MapChart extends BaseSeries {
         const c = this.globePathGen.centroid(d);
         return isFinite(c[0]) ? null : 'none';
       });
+
+    for (const other of this.context.allSeries ?? []) {
+      (other as unknown as Partial<GlobeLayer>).followGlobe?.(proj);
+    }
   }
 
   getDataExtents() {
