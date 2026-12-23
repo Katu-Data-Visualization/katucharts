@@ -5,6 +5,8 @@
 import { LicenseManager } from '../license/LicenseManager';
 import { escapeHtml, escapeCsvCell } from '../utils/format';
 
+declare const __webpack_require__: unknown;
+
 export class ExportModule {
   private static readonly INLINE_PROPS = [
     'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap',
@@ -156,18 +158,30 @@ export class ExportModule {
   }
 
   private static readonly JSPDF_CDN_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
+  private static readonly JSPDF_CDN_INTEGRITY = 'sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/';
   private static jsPDFLoader: Promise<any> | null = null;
+  private static injectedJsPDF: any = null;
+
+  /**
+   * Supplies the `jsPDF` constructor used by PDF export, taking precedence over
+   * every other source. Pass `null` to go back to automatic resolution.
+   */
+  static setJsPDF(jsPDF: any): void {
+    ExportModule.injectedJsPDF = jsPDF;
+  }
 
   /**
    * Resolve the `jsPDF` constructor across every runtime the library ships to.
-   * Tries, in order: a `jspdf` global already on the page (UMD consumers who
-   * loaded it themselves), the bundler-resolved module (consumers who ran
-   * `npm install jspdf`), and finally the UMD build from a CDN. The CDN fallback
+   * Tries, in order: the constructor given to `setJsPDF`, a `jspdf` global
+   * already on the page (UMD consumers who loaded it themselves), the
+   * bundler-resolved module (consumers who ran `npm install jspdf`), and finally
+   * the pinned UMD build from a CDN. The CDN fallback
    * is what makes PDF export work in the plain-browser UMD build and in setups
    * where `jspdf` was never installed — a bare `import('jspdf')` can't resolve
    * without a bundler, so it always failed there before.
    */
   private static loadJsPDF(): Promise<any> {
+    if (ExportModule.injectedJsPDF) return Promise.resolve(ExportModule.injectedJsPDF);
     if (ExportModule.jsPDFLoader) return ExportModule.jsPDFLoader;
 
     ExportModule.jsPDFLoader = (async () => {
@@ -179,16 +193,23 @@ export class ExportModule {
       const existing = fromGlobal();
       if (existing) return existing;
 
-      try {
-        // @ts-expect-error optional peer dependency
-        const mod = await import(/* @vite-ignore */ 'jspdf');
-        const ctor = mod.jsPDF ?? mod.default?.jsPDF ?? mod.default;
-        if (typeof ctor === 'function') return ctor;
-      } catch {
-        /* not installed or unresolvable at runtime (e.g. UMD/CDN) — try the CDN */
+      /**
+       * webpack reports a missing `import()` target as a build error even inside
+       * try/catch, and folds this test at build time so it never looks for the
+       * optional package. Its users hand the constructor over with `setJsPDF`.
+       */
+      if (typeof __webpack_require__ !== 'function') {
+        try {
+          // @ts-ignore optional peer dependency
+          const mod = await import('jspdf');
+          const ctor = mod.jsPDF ?? mod.default?.jsPDF ?? mod.default;
+          if (typeof ctor === 'function') return ctor;
+        } catch {
+          /* not installed or unresolvable at runtime (e.g. UMD/CDN) — try the CDN */
+        }
       }
 
-      await ExportModule.injectScript(ExportModule.JSPDF_CDN_URL);
+      await ExportModule.injectScript(ExportModule.JSPDF_CDN_URL, ExportModule.JSPDF_CDN_INTEGRITY);
       const fromCdn = fromGlobal();
       if (fromCdn) return fromCdn;
 
@@ -202,9 +223,11 @@ export class ExportModule {
   }
 
   /** Inject a `<script>` once and resolve when it loads. */
-  private static injectScript(src: string): Promise<void> {
+  private static injectScript(src: string, integrity: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const script = document.createElement('script');
+      script.integrity = integrity;
+      script.crossOrigin = 'anonymous';
       script.src = src;
       script.async = true;
       script.onload = () => resolve();
@@ -218,7 +241,7 @@ export class ExportModule {
     try {
       jsPDF = await ExportModule.loadJsPDF();
     } catch {
-      console.warn('KatuCharts: jspdf could not be loaded. Install it with `npm install jspdf`, expose it as a global, or allow the CDN fallback to enable PDF export.');
+      console.warn('KatuCharts: jspdf could not be loaded. Install it with `npm install jspdf`, pass it to `ExportModule.setJsPDF`, expose it as a global, or allow the CDN fallback to enable PDF export.');
       return;
     }
 
