@@ -60,13 +60,13 @@ export class StockController {
     const rsEnabled = (opts as any).rangeSelector?.enabled;
     if (!navEnabled && !rsEnabled) return;
 
-    const baseData = this.getBaseSeriesData();
-    if (baseData.length > 0) {
-      this.xMin = baseData[0].x;
-      this.xMax = baseData[baseData.length - 1].x;
-    }
-
+    const baseData = this.readBaseSeries();
     const events = this.host.getEvents();
+    events.on('series:dataChanged', (series: BaseSeries) => {
+      if (series !== this.host.getSeriesInstances()[0]) return;
+      events.emit('series:dataUpdated', this.readBaseSeries());
+      this.syncToAxis();
+    });
 
     const rsCfg = (opts as any).rangeSelector;
 
@@ -100,13 +100,14 @@ export class StockController {
       }
     }
 
-    events.on('chart:afterZoom', () => {
-      const ax = this.host.getXAxes()[0];
-      if (ax) {
-        const [min, max] = ax.scale.domain() as [number, number];
-        this.syncNavigator(+min, +max);
-      }
-    });
+    events.on('chart:afterZoom', () => this.syncToAxis());
+  }
+
+  private syncToAxis(): void {
+    const ax = this.host.getXAxes()[0];
+    if (!ax) return;
+    const [min, max] = ax.scale.domain() as [number, number];
+    this.syncNavigator(+min, +max);
   }
 
   /**
@@ -119,6 +120,15 @@ export class StockController {
     return base.data
       .map((d: any) => ({ x: d.x ?? 0, y: d.close ?? d.y ?? 0 }))
       .filter(d => d.y !== null && d.y !== undefined && Number.isFinite(d.x));
+  }
+
+  private readBaseSeries(): { x: number; y: number }[] {
+    const data = this.getBaseSeriesData();
+    if (data.length > 0) {
+      this.xMin = data[0].x;
+      this.xMax = data[data.length - 1].x;
+    }
+    return data;
   }
 
   private placeRangeSelectorOnTop(): void {
@@ -155,7 +165,8 @@ export class StockController {
   private applyXRange(min: number, max: number): void {
     if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return;
     for (const ax of this.host.getXAxes()) {
-      ax.updateDomain({ min, max });
+      if (min <= this.xMin && max >= this.xMax) ax.setExtremes(null, null, false);
+      else ax.setExtremes(min, max, false);
     }
     this.host.rerender();
     this.syncNavigator(min, max);
