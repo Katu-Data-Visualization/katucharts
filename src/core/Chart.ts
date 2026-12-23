@@ -2116,6 +2116,7 @@ export class Chart {
   }
 
   destroy(): void {
+    this.exporter?.destroy();
     this.destroyed = true;
     this.pendingData = null;
     if (this.dataFrame !== null) {

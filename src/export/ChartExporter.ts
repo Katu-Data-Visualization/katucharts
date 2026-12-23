@@ -54,8 +54,22 @@ export interface ExporterHost {
   fitToViewport(width: number, height: number): void;
 }
 
+/** The container styles that fullscreen, or the page cover that stands in for it, sets for a while. */
+const COVER_STYLES = [
+  'width', 'height', 'maxWidth', 'maxHeight', 'background', 'position', 'zIndex',
+  'top', 'right', 'bottom', 'left', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+] as const;
+
 export class ChartExporter {
+  /** Ends the page cover that stands in for fullscreen, while it is on. */
+  private leavePageCover: (() => void) | null = null;
+
   constructor(private host: ExporterHost) {}
+
+  /** Gives the container its own styles back, for a chart destroyed while it covers the page. */
+  destroy(): void {
+    this.leavePageCover?.();
+  }
 
   getSVG(): string {
     return this.host.getRenderer().getSerializedSVG();
@@ -117,6 +131,10 @@ export class ChartExporter {
   toggleFullScreen(): void {
     const container = this.host.getContainer();
     if (!container) return;
+    if (this.leavePageCover) {
+      this.leavePageCover();
+      return;
+    }
 
     const doc = container.ownerDocument;
     const win = doc.defaultView || window;
@@ -132,14 +150,13 @@ export class ChartExporter {
       return;
     }
 
+    /** Safari on iPhone has no fullscreen for elements, and a frame may not be allowed it: cover the page instead. */
+    const coversPage = doc.fullscreenEnabled === false
+      || (!container.requestFullscreen && !(container as any).webkitRequestFullscreen);
+
     const style = container.style;
-    const savedCSS = {
-      width: style.width,
-      height: style.height,
-      maxWidth: style.maxWidth,
-      maxHeight: style.maxHeight,
-      background: style.background,
-    };
+    /** Side by side, not as `margin` or `inset`: those read empty when only one side is set. */
+    const savedCSS = COVER_STYLES.map(name => [name, style[name]] as const);
 
     const bgColor = this.host.getOptions().chart.backgroundColor || '#fff';
     style.background = bgColor as string;
@@ -147,6 +164,10 @@ export class ChartExporter {
     style.height = '100vh';
     style.maxWidth = 'none';
     style.maxHeight = 'none';
+    if (coversPage) {
+      /** `100vh` reaches under the address bar of a phone. */
+      Object.assign(style, { position: 'fixed', inset: '0', margin: '0', zIndex: '2147483000', width: '100%', height: '100%' });
+    }
 
     this.host.disconnectResizeObserver();
 
@@ -159,11 +180,7 @@ export class ChartExporter {
      * Restore saved CSS properties when exiting fullscreen.
      */
     const restoreCSS = () => {
-      style.width = savedCSS.width;
-      style.height = savedCSS.height;
-      style.maxWidth = savedCSS.maxWidth;
-      style.maxHeight = savedCSS.maxHeight;
-      style.background = savedCSS.background;
+      for (const [name, value] of savedCSS) style[name] = value;
     };
 
     const restoreSize = () => {
@@ -185,7 +202,9 @@ export class ChartExporter {
     };
 
     const exitFullScreen = () => {
-      if (doc.exitFullscreen) {
+      if (this.leavePageCover) {
+        this.leavePageCover();
+      } else if (doc.exitFullscreen) {
         doc.exitFullscreen();
       } else if ((doc as any).webkitExitFullscreen) {
         (doc as any).webkitExitFullscreen();
@@ -198,11 +217,8 @@ export class ChartExporter {
       doc.removeEventListener('webkitfullscreenchange', onFullScreenChange);
     };
 
-    const onFullScreenChange = () => {
-      const stillFullScreen = doc.fullscreenElement === container
-        || (doc as any).webkitFullscreenElement === container;
-
-      if (stillFullScreen) {
+    const showFullScreen = (on: boolean) => {
+      if (on) {
         closeBtn = doc.createElement('button');
         closeBtn.textContent = '✕';
         Object.assign(closeBtn.style, {
@@ -235,6 +251,26 @@ export class ChartExporter {
         });
       }
     };
+
+    const onFullScreenChange = () => showFullScreen(
+      doc.fullscreenElement === container || (doc as any).webkitFullscreenElement === container
+    );
+
+    if (coversPage) {
+      const pageOverflow = doc.body.style.overflow;
+      const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') this.leavePageCover?.(); };
+      this.leavePageCover = () => {
+        this.leavePageCover = null;
+        doc.removeEventListener('keydown', onKeyDown);
+        doc.body.style.overflow = pageOverflow;
+        showFullScreen(false);
+      };
+      doc.addEventListener('keydown', onKeyDown);
+      doc.body.style.overflow = 'hidden';
+      showFullScreen(true);
+      this.host.fireEvent('enterFullScreen');
+      return;
+    }
 
     doc.addEventListener('fullscreenchange', onFullScreenChange);
     doc.addEventListener('webkitfullscreenchange', onFullScreenChange);

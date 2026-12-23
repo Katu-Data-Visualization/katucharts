@@ -137,3 +137,44 @@ describe('maps', () => {
     expect(chart.series[0].globeProjection.rotate()[0]).not.toBe(-60);
   });
 });
+
+describe('fullscreen where the browser has none for elements', () => {
+  const open = () => {
+    const { chart, el } = render({ chart: { type: 'column' }, series: [{ name: 'S', data: [1, 2] }] });
+    el.style.position = 'relative';
+    el.style.width = '300px';
+    el.style.marginTop = '40px';
+    chart.exporter.toggleFullScreen();
+    return { chart, el, close: () => Array.from(el.querySelectorAll('button')).find(b => b.textContent === '\u2715') };
+  };
+  const restored = (el: HTMLElement) => {
+    expect(el.style.position).toBe('relative');
+    expect(el.style.width).toBe('300px');
+    expect(el.style.marginTop).toBe('40px');
+    expect(el.style.top).toBe('');
+    expect(document.body.style.overflow).toBe('');
+  };
+
+  it('covers the page, and the close button gives it back', () => {
+    const { chart, el, close } = open();
+    expect(el.style.position).toBe('fixed');
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(chart.chartWidth).toBe(window.innerWidth);
+    close()!.click();
+    restored(el);
+    expect(chart.chartWidth).toBe(600);
+    expect(close()).toBeUndefined();
+  });
+
+  it('ends with Escape, with the menu item again, and with the chart', () => {
+    const byKey = open();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    restored(byKey.el);
+    const byMenu = open();
+    byMenu.chart.exporter.toggleFullScreen();
+    restored(byMenu.el);
+    const byDestroy = open();
+    byDestroy.chart.destroy();
+    restored(byDestroy.el);
+  });
+});
