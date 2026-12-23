@@ -4,7 +4,7 @@ import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, DataLabelOptions, PlotArea } from '../../types/options';
 import { resolvePercent } from '../../utils/geometry';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_SIZE, DEFAULT_CHART_TEXT_COLOR, readableTextColor } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx, readableTextColor } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_DELAY_BASE,
@@ -141,9 +141,15 @@ export class ItemChart extends BaseSeries {
     }
 
     const isCircular = this.config.startAngle !== undefined && this.config.endAngle !== undefined;
-    const layout = isCircular
+    let layout = isCircular
       ? this.layoutHemicycle(visible, totalSeats, plotArea)
       : this.layoutGrid(visible, totalSeats, plotArea);
+    if (layout.arc && this.config.size === undefined) {
+      const radius = this.radiusFittingLabels(visible, layout, layout.arc);
+      if (radius < layout.arc.outerRadius) {
+        layout = this.layoutHemicycle(visible, totalSeats, plotArea, radius);
+      }
+    }
 
     this.renderSeats(visible, layout);
     this.renderItemLabels(visible, layout);
@@ -182,7 +188,7 @@ export class ItemChart extends BaseSeries {
    * endAngle]`, sizing each seat so neighbouring circles never overlap and
    * assigning a contiguous block of seats to each category.
    */
-  private layoutHemicycle(cats: Category[], totalSeats: number, plotArea: PlotArea): ItemLayout {
+  private layoutHemicycle(cats: Category[], totalSeats: number, plotArea: PlotArea, maxRadius = Infinity): ItemLayout {
     const center = this.config.center || ['50%', '50%'];
     const cx = resolvePercent(center[0], plotArea.width);
     const cy = resolvePercent(center[1], plotArea.height);
@@ -203,7 +209,7 @@ export class ItemChart extends BaseSeries {
      */
     const outerRadius = this.config.size !== undefined
       ? Math.min(resolvePercent(this.config.size, minDim) / 2, this.fitRadiusHorizontal(cx, plotArea.width, startAngle, endAngle))
-      : this.fitRadius(cx, cy, plotArea.width, plotArea.height, startAngle, endAngle) * 0.96;
+      : Math.min(maxRadius, this.fitRadius(cx, cy, plotArea.width, plotArea.height, startAngle, endAngle) * 0.96);
     const innerRadius = Math.min(
       resolvePercent(this.config.innerSize ?? '40%', outerRadius * 2) / 2,
       outerRadius
@@ -418,6 +424,61 @@ export class ItemChart extends BaseSeries {
     }
   }
 
+  private itemLabelText(d: any, dl: DataLabelOptions): string {
+    if (dl.formatter) return String(dl.formatter.call({ point: d, series: { name: this.config.name }, x: d.x, y: d.y }) ?? '');
+    if (dl.format) return stripHtmlTags(templateFormat(dl.format, { point: d, series: { name: this.config.name }, x: d.x, y: d.y }));
+    return d.label || d.name || String(d.y);
+  }
+
+  /**
+   * `distance` offsets a hemicycle label from the outermost seat: positive sits it
+   * outside the arc with a leader (the default), negative tucks it onto the seats.
+   */
+  private hemicycleLabelDistance(dl: DataLabelOptions): number {
+    const distance = (dl as { distance?: number }).distance;
+    return typeof distance === 'number' ? distance : 12;
+  }
+
+  private hemicycleLabelAnchor(sin: number): 'start' | 'middle' | 'end' {
+    return sin < -0.25 ? 'end' : sin > 0.25 ? 'start' : 'middle';
+  }
+
+  /** Room left and right of the hemicycle center, up to the chart edges. */
+  private horizontalRoom(cx: number): { left: number; right: number } {
+    const { plotArea, chartWidth } = this.context;
+    return {
+      left: cx + plotArea.x - 2,
+      right: (chartWidth ?? plotArea.x + plotArea.width) - plotArea.x - cx - 2,
+    };
+  }
+
+  /**
+   * Largest arc radius that keeps the labels around it inside the chart, but
+   * never less than half the unlabeled one: past that the labels are shortened.
+   */
+  private radiusFittingLabels(cats: Category[], layout: ItemLayout, arc: { cx: number; cy: number; outerRadius: number }): number {
+    const dl = this.config.dataLabels as DataLabelOptions | undefined;
+    if (!dl?.enabled) return arc.outerRadius;
+    const distance = this.hemicycleLabelDistance(dl);
+    if (distance <= 1) return arc.outerRadius;
+
+    const fontPx = parseFontSizePx((dl.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);
+    const weight = String(dl.style?.fontWeight ?? 'bold');
+    const room = this.horizontalRoom(arc.cx);
+    let radius = arc.outerRadius;
+    cats.forEach((cat, i) => {
+      const c = layout.centroids[i];
+      if (!c) return;
+      const angle = Math.atan2(c.x - arc.cx, arc.cy - c.y);
+      const sin = Math.sin(angle);
+      if (this.hemicycleLabelAnchor(sin) === 'middle') return;
+      const width = measureTextWidth(this.itemLabelText(cat.point, dl), fontPx, weight);
+      const side = sin > 0 ? room.right : room.left;
+      radius = Math.min(radius, (side - width - 2) / Math.abs(sin) - distance);
+    });
+    return Math.max(radius, arc.outerRadius * 0.5);
+  }
+
   /**
    * One label per category. In the hemicycle layout the label sits just outside
    * the arc on the group's radial, connected to its outermost seat by a short
@@ -432,11 +493,7 @@ export class ItemChart extends BaseSeries {
     const g = this.group.append('g').attr('class', 'katucharts-item-labels');
     const fontSize = (dl.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
 
-    const labelText = (d: any): string => {
-      if (dl.formatter) return dl.formatter.call({ point: d, series: { name: this.config.name }, x: d.x, y: d.y });
-      if (dl.format) return stripHtmlTags(templateFormat(dl.format, { point: d, series: { name: this.config.name }, x: d.x, y: d.y }));
-      return d.label || d.name || String(d.y);
-    };
+    const labelText = (d: any): string => this.itemLabelText(d, dl);
 
     if (layout.arc) {
       this.renderHemicycleLabels(cats, layout, layout.arc, g, fontSize, dl, labelText);
@@ -483,7 +540,10 @@ export class ItemChart extends BaseSeries {
   ): void {
     const { cx, cy } = arc;
     const seatRadius = layout.radius;
-    const textFill = (dl.color as string) || (dl.style?.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const fontPx = parseFontSizePx(fontSize);
+    const weight = String(dl.style?.fontWeight ?? 'bold');
+    const room = this.horizontalRoom(cx);
+    const textFill = (dl.color as string) || (dl.style?.color as string);
 
     cats.forEach((cat, i) => {
       const c = layout.centroids[i];
@@ -500,41 +560,39 @@ export class ItemChart extends BaseSeries {
 
       const sin = Math.sin(meanAngle), cos = Math.cos(meanAngle);
       const startR = maxR + seatRadius;
-      /**
-       * `distance` offsets the label from the outermost seat: positive sits it
-       * outside the arc with a leader (the desktop default), negative tucks it
-       * onto the seats. Mobile passes a negative distance so labels never spill
-       * past the chart edges or over the subtitle on a narrow viewport.
-       */
-      const distance = typeof (dl as { distance?: number }).distance === 'number'
-        ? (dl as { distance?: number }).distance as number
-        : 12;
+      const distance = this.hemicycleLabelDistance(dl);
       const labelR = startR + distance;
       const inside = distance <= 1;
       const sx = cx + startR * sin, sy = cy - startR * cos;
       const lx = cx + labelR * sin + (dl.x ?? 0);
       const ly = cy - labelR * cos + (dl.y ?? 0);
 
-      const anchor = inside ? 'middle' : sin < -0.25 ? 'end' : sin > 0.25 ? 'start' : 'middle';
+      const anchor = inside ? 'middle' : this.hemicycleLabelAnchor(sin);
+      /** A centred label sits on the end of its leader, so the leader stops at the text's edge. */
+      const leaderEndY = anchor === 'middle' ? ly + Math.sign(cos) * fontPx * 0.6 : ly;
 
       if (!inside) {
         g.append('line')
           .attr('x1', sx).attr('y1', sy)
-          .attr('x2', lx).attr('y2', ly)
+          .attr('x2', lx).attr('y2', leaderEndY)
           .attr('stroke', cat.color)
           .attr('stroke-width', 1.5)
           .style('pointer-events', 'none');
       }
 
-      g.append('text')
+      const full = labelText(cat.point);
+      const available = anchor === 'middle' ? Infinity : anchor === 'end' ? room.left + (lx - cx) : room.right - (lx - cx);
+      const shown = fitTextToWidth(full, available, fontPx, weight);
+      const label = g.append('text')
         .attr('x', lx).attr('y', ly)
         .attr('text-anchor', anchor)
         .attr('dominant-baseline', 'central')
         .attr('font-size', fontSize)
         .attr('font-weight', (dl.style?.fontWeight as string) || 'bold')
-        .attr('fill', textFill)
+        .attr('fill', textFill || (inside ? readableTextColor(cat.color) : this.autoLabelColor()))
         .style('pointer-events', 'none')
-        .text(labelText(cat.point));
+        .text(shown);
+      if (shown !== full) label.style('pointer-events', 'auto').append('title').text(full);
     });
   }
 

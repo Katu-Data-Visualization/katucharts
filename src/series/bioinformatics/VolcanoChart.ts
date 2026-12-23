@@ -9,7 +9,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -235,7 +235,7 @@ export class VolcanoChart extends BaseSeries {
         .attr('text-anchor', 'middle')
         .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
         .attr('font-style', 'italic')
-        .attr('fill', DEFAULT_CHART_TEXT_COLOR)
+        .attr('fill', this.autoLabelColor())
         .text(label);
     }
   }

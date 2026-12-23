@@ -56,6 +56,67 @@ export interface AxisExtremes {
   userMax?: number | null;
 }
 
+/**
+ * Computes "nice" round tick values for clean axis labels:
+ * picks intervals from the sequence 1, 2, 2.5, 5 scaled by powers of 10,
+ * choosing the smallest interval that produces at most `maxTicks` ticks.
+ */
+export function niceTicks(min: number, max: number, maxTicks: number): number[] {
+  const range = max - min;
+  if (range <= 0) return [min];
+
+  const rawInterval = range / maxTicks;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawInterval)));
+  const residual = rawInterval / magnitude;
+
+  let niceInterval: number;
+  if (residual <= Math.SQRT2) niceInterval = magnitude;
+  else if (residual <= Math.sqrt(2 * 2.5)) niceInterval = 2 * magnitude;
+  else if (residual <= Math.sqrt(2.5 * 5)) niceInterval = 2.5 * magnitude;
+  else if (residual <= Math.sqrt(5 * 10)) niceInterval = 5 * magnitude;
+  else niceInterval = 10 * magnitude;
+
+  const intervalStr = niceInterval.toString();
+  const decimals = intervalStr.includes('.') ? intervalStr.split('.')[1].length : 0;
+  const roundFactor = Math.pow(10, decimals);
+  const snap = (v: number): number => Math.round(v * roundFactor) / roundFactor;
+
+  const tickStart = snap(Math.ceil(min / niceInterval) * niceInterval);
+  const ticks: number[] = [];
+  const epsilon = niceInterval * 1e-6;
+
+  for (let i = 0; i < maxTicks + 3; i++) {
+    const v = snap(tickStart + i * niceInterval);
+    if (v > max + epsilon) break;
+    ticks.push(v);
+  }
+
+  return ticks;
+}
+
+/** Number of ticks a linear axis of this length aims for. */
+export function idealTickCount(axisLength: number, tickPixelInterval = 72): number {
+  return Math.min(20, Math.max(2, Math.round(axisLength / tickPixelInterval)));
+}
+
+/** Default label of a linear tick, given the ticks drawn with it. */
+export function formatLinearTick(value: number, tickValues: number[] | null | undefined): string {
+  if (tickValues && tickValues.length >= 2) {
+    const rawInterval = Math.abs(tickValues[1] - tickValues[0]);
+    const interval = parseFloat(rawInterval.toPrecision(6));
+    if (interval < 1000) {
+      const intervalStr = interval.toString();
+      const decimals = intervalStr.includes('.') ? intervalStr.split('.')[1].length : 0;
+      const formatted = numberFormat(value, decimals);
+      if (decimals === 0) return formatted;
+      return formatted.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    }
+    return siFormat(value);
+  }
+
+  return Math.abs(value) < 1e6 ? numberFormat(value) : siFormat(value);
+}
+
 export function createAxis(config: InternalAxisConfig, plotArea: PlotArea): AxisInstance {
   const type = config.type || 'linear';
 
@@ -867,6 +928,12 @@ class BaseAxis {
         } catch {}
       }
 
+      /** Text a series draws between the axis and its title (study names of a forest plot). */
+      const sideLabelWidth = (this.config as any)._sideLabelWidth ?? 0;
+      if (sideLabelWidth > 0 && !this.config.opposite) {
+        x = labelsEnabled ? x - sideLabelWidth : -(sideLabelWidth + 10 + margin) + offset;
+      }
+
       const band = this.getPaneBand();
       const yPos = band.top + band.height / 2;
       const rot = rotation ?? -90;
@@ -911,10 +978,10 @@ class BaseAxis {
         : (inv ? plotArea.width : plotArea.height);
       const rendersHoriz = this.config.isX ? !inv : !!inv;
       const tickPixelInterval = this.config.tickPixelInterval ?? 72;
-      const idealTickCount = Math.min(20, Math.max(2, Math.round(axisLength / tickPixelInterval)));
+      const tickCount = idealTickCount(axisLength, tickPixelInterval);
       const domain = scale.domain();
       if ((this as any).computeNiceTicks) {
-        const tickValues = (this as any).computeNiceTicks(domain[0], domain[1], idealTickCount);
+        const tickValues = (this as any).computeNiceTicks(domain[0], domain[1], tickCount);
         axisGen.tickValues(tickValues);
       } else if ((this as any).computeLogTicks) {
         const tickValues = (this as any).computeLogTicks(domain, plotArea);
@@ -1076,9 +1143,8 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
         : (inv ? plotArea.width : plotArea.height);
       const rendersHoriz = this.config.isX ? !inv : !!inv;
       const tickPixelInterval = this.config.tickPixelInterval ?? 72;
-      const idealTickCount = Math.min(20, Math.max(2, Math.round(axisLength / tickPixelInterval)));
       const domain = this.scale.domain();
-      const tickValues = this.computeNiceTicks(domain[0], domain[1], idealTickCount);
+      const tickValues = this.computeNiceTicks(domain[0], domain[1], idealTickCount(axisLength, tickPixelInterval));
 
       const hasExplicitMax = this.config.max !== undefined && this.config.max !== null;
       const hasExplicitMin = this.config.min !== undefined && this.config.min !== null;
@@ -1132,42 +1198,8 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
     if (!this.config.stackLabels?.enabled || this.config.isX) return;
   }
 
-  /**
-   * Computes "nice" round tick values for clean axis labels:
-   * picks intervals from the sequence 1, 2, 2.5, 5 scaled by powers of 10,
-   * choosing the smallest interval that produces at most `maxTicks` ticks.
-   */
   private computeNiceTicks(min: number, max: number, maxTicks: number): number[] {
-    const range = max - min;
-    if (range <= 0) return [min];
-
-    const rawInterval = range / maxTicks;
-    const magnitude = Math.pow(10, Math.floor(Math.log10(rawInterval)));
-    const residual = rawInterval / magnitude;
-
-    let niceInterval: number;
-    if (residual <= Math.SQRT2) niceInterval = magnitude;
-    else if (residual <= Math.sqrt(2 * 2.5)) niceInterval = 2 * magnitude;
-    else if (residual <= Math.sqrt(2.5 * 5)) niceInterval = 2.5 * magnitude;
-    else if (residual <= Math.sqrt(5 * 10)) niceInterval = 5 * magnitude;
-    else niceInterval = 10 * magnitude;
-
-    const intervalStr = niceInterval.toString();
-    const decimals = intervalStr.includes('.') ? intervalStr.split('.')[1].length : 0;
-    const roundFactor = Math.pow(10, decimals);
-    const snap = (v: number): number => Math.round(v * roundFactor) / roundFactor;
-
-    const tickStart = snap(Math.ceil(min / niceInterval) * niceInterval);
-    const ticks: number[] = [];
-    const epsilon = niceInterval * 1e-6;
-
-    for (let i = 0; i < maxTicks + 3; i++) {
-      const v = snap(tickStart + i * niceInterval);
-      if (v > max + epsilon) break;
-      ticks.push(v);
-    }
-
-    return ticks;
+    return niceTicks(min, max, maxTicks);
   }
 
   getPixelForValue(value: number): number {
@@ -1196,20 +1228,7 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
       if (derived && derived.length >= 2) tickValues = derived;
     }
 
-    if (tickValues && tickValues.length >= 2) {
-      const rawInterval = Math.abs(tickValues[1] - tickValues[0]);
-      const interval = parseFloat(rawInterval.toPrecision(6));
-      if (interval < 1000) {
-        const intervalStr = interval.toString();
-        const decimals = intervalStr.includes('.') ? intervalStr.split('.')[1].length : 0;
-        const formatted = numberFormat(value, decimals);
-        if (decimals === 0) return formatted;
-        return formatted.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-      }
-      return siFormat(value);
-    }
-
-    return Math.abs(value) < 1e6 ? numberFormat(value) : siFormat(value);
+    return formatLinearTick(value, tickValues);
   }
 
 }

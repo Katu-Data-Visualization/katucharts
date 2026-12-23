@@ -57,6 +57,17 @@ export function readableTextColor(background: string | undefined, override?: str
   return lightContrast >= darkContrast ? AUTO_LIGHT_TEXT_COLOR : AUTO_DARK_TEXT_COLOR;
 }
 
+/**
+ * Whether default dark text would be unreadable on this chart background.
+ * Unset, unparseable and mostly transparent backgrounds count as light, because
+ * what shows through them is the page.
+ */
+export function isDarkBackground(background: string | undefined): boolean {
+  const c = background ? d3Color(background)?.rgb() : null;
+  if (!c || isNaN(c.r) || c.opacity < 0.5) return false;
+  return readableTextColor(background) === AUTO_LIGHT_TEXT_COLOR;
+}
+
 function getRootFontSize(): number {
   if (typeof document === 'undefined') return 16;
   const size = parseFloat(getComputedStyle(document.documentElement).fontSize);

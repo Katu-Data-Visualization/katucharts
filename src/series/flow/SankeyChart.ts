@@ -3,7 +3,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, SankeyNodeOptions, SankeyLevelOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -103,14 +103,11 @@ export class SankeyChart extends BaseSeries {
       return String(d.name || d.id || '');
     };
     const estimateWidth = (s: string) => s.length * charW;
+    const dlWeight = String((dlCfg.style as any)?.fontWeight ?? 600);
+    const labelWidth = (s: string) => measureTextWidth(s, effectiveFontPx, dlWeight);
     const truncateToFit = (text: string, maxWidth: number, minChars: number = 2): string => {
-      if (maxWidth <= 0) return '';
-      const fullW = estimateWidth(text);
-      if (fullW <= maxWidth) return text;
-      const maxChars = Math.floor(maxWidth / charW) - 1;
-      if (maxChars < minChars) return '';
-      if (maxChars >= text.length) return text;
-      return text.slice(0, maxChars) + '…';
+      const fitted = fitTextToWidth(text, maxWidth, effectiveFontPx, dlWeight);
+      return fitted === text || fitted.length > minChars ? fitted : '';
     };
 
     const alignMode = cfg.nodeAlignment === 'left' ? sankeyLeft : sankeyJustify;
@@ -744,34 +741,49 @@ export class SankeyChart extends BaseSeries {
        * stay centred on the narrow rect (with their bbox hanging off the plot
        * and getting cleared later by the overlap pass).
        */
+      /** Farthest x that column `dep`'s labels on the same line as `d` reach toward it (`side` 1 = right edge). */
+      const reachOf = (dep: number, d: any, side: 1 | -1): number => {
+        const midY = (d.y0 + d.y1) / 2;
+        let reach = -side * Infinity;
+        for (const n of graph.nodes) {
+          if (getNodeColumn(n) !== dep || Math.abs((n.y0 + n.y1) / 2 - midY) >= effectiveFontPx * 1.3) continue;
+          const label = labelTextByNode.get(n);
+          if (!label) continue;
+          const x = shouldUseDedicatedLabel(n)
+            ? (side > 0 ? n.x1 + d.x0 : n.x0 + d.x1) / 2
+            : (n.x0 + n.x1) / 2 + side * labelWidth(label) / 2;
+          reach = side > 0 ? Math.max(reach, x) : Math.min(reach, x);
+        }
+        return reach;
+      };
       labelNodes.each(function(this: any, d: any) {
         const el = this as SVGTextElement;
         let text = el.textContent;
         if (!text) return;
-        const labelW = estimateWidth(text);
+        const labelW = labelWidth(text);
         if (shouldUseDedicatedLabel(d)) {
           /**
            * First column extends right into the link gap, last column extends left.
-           * Cap each at the midpoint of the gap to the neighbouring column (less a
-           * small spacing) so the two end columns' labels keep clear of each other
-           * and never run up against the opposite column's nodes. Same-side
-           * collisions are still culled by the overlap pass below.
+           * The gap ends at the neighbouring column's nodes, or at the labels that
+           * reach out of them on the same line. Two end columns facing each other
+           * share the gap, so each stops at its midpoint. Same-side collisions are
+           * still culled by the overlap pass below.
            */
           const dep = getNodeColumn(d);
           const spacing = effectiveFontPx * 0.75;
           let avail: number;
           if (isLastCol(d)) {
             const prevRight = colMax.get(dep - 1);
-            const mid = prevRight !== undefined ? (prevRight + d.x0) / 2 : 2;
-            avail = (d.x0 - 4) - (mid + spacing / 2);
+            const limit = prevRight !== undefined ? Math.max(prevRight, reachOf(dep - 1, d, 1)) : 2;
+            avail = (d.x0 - 4) - (limit + spacing / 2);
           } else {
             const nextLeft = colMin.get(dep + 1);
-            const mid = nextLeft !== undefined ? (d.x1 + nextLeft) / 2 : plotArea.width - 2;
-            avail = (mid - spacing / 2) - (d.x1 + 4);
+            const limit = nextLeft !== undefined ? Math.min(nextLeft, reachOf(dep + 1, d, -1)) : plotArea.width - 2;
+            avail = (limit - spacing / 2) - (d.x1 + 4);
           }
           if (avail <= charW) { el.textContent = ''; return; }
           if (labelW > avail) {
-            text = truncateToFit(text, avail, 1);
+            text = truncateToFit(text, avail);
             el.textContent = text;
           }
           return;
@@ -853,6 +865,10 @@ export class SankeyChart extends BaseSeries {
         }
         keptBoxes.push(box);
       }
+      labelNodes.each(function(this: SVGTextElement, d: any) {
+        const full = labelTextByNode.get(d);
+        if (this.textContent && full && this.textContent !== full) select(this).append('title').text(full);
+      });
 
       if (animate && !isUltraNarrow) {
         labelNodes.attr('opacity', 0)

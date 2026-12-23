@@ -3,7 +3,7 @@ import { color as d3Color, rgb } from 'd3-color';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, DashStyleType } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -38,6 +38,25 @@ interface RegionDatum {
 const LABEL_COUNT_SPLIT = /^(.+?)\s+(\([^()]+\))\s*$/;
 const LABEL_LINE_HEIGHT_EM = 1.15;
 
+function labelLines(raw: string): string[] {
+  if (raw.includes('\n')) return raw.split('\n');
+  const m = raw.match(LABEL_COUNT_SPLIT);
+  return m ? [m[1], m[2]] : [raw];
+}
+
+interface LabelBox { x1: number; y1: number; x2: number; y2: number }
+
+function labelBox(raw: string, x: number, y: number, fontPx: number, weight: string): LabelBox {
+  const lines = labelLines(raw);
+  const halfW = Math.max(...lines.map(l => measureTextWidth(l, fontPx, weight))) / 2 + 2;
+  const halfH = (lines.length * fontPx * LABEL_LINE_HEIGHT_EM) / 2;
+  return { x1: x - halfW, y1: y - halfH, x2: x + halfW, y2: y + halfH };
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
 /**
  * Render label text into `textEl` with wrapped lines (tspan per line):
  * explicit \n breaks take priority, otherwise a trailing " (count)" is split
@@ -46,13 +65,7 @@ const LABEL_LINE_HEIGHT_EM = 1.15;
 function renderWrappedLabel(textEl: SVGTextElement, raw: string, x: number): void {
   while (textEl.firstChild) textEl.removeChild(textEl.firstChild);
 
-  let lines: string[];
-  if (raw.includes('\n')) {
-    lines = raw.split('\n');
-  } else {
-    const m = raw.match(LABEL_COUNT_SPLIT);
-    lines = m ? [m[1], m[2]] : [raw];
-  }
+  const lines = labelLines(raw);
 
   const ns = 'http://www.w3.org/2000/svg';
   const n = lines.length;
@@ -261,7 +274,7 @@ export class VennChart extends BaseSeries {
       this.attachEvents(groups, regions, baseOpacity, hoverSingleOpacity, hoverInterOpacity, allowSelect);
     }
 
-    this.renderLabels(regions, animate ?? false);
+    this.renderLabels(regions, allCircles, animate ?? false);
   }
 
   private resolveDashStyle(style?: DashStyleType): string {
@@ -335,16 +348,89 @@ export class VennChart extends BaseSeries {
       });
   }
 
-  private renderLabels(regions: RegionDatum[], animate: boolean): void {
+  /**
+   * Text of a set label, honouring the user's formatter.
+   */
+  private setLabelText(d: RegionDatum): string {
+    const formatter = (this.config as any).dataLabels?.formatter;
+    const raw = formatter
+      ? formatter.call({
+          point: { name: d.name, y: d.value, sets: d.sets },
+          series: { name: this.config.name },
+          x: d.name, y: d.value,
+        })
+      : d.name;
+    return String(raw ?? '');
+  }
+
+  /**
+   * With three or more sets, the middle of a two-set overlap usually lies in the
+   * area shared with a third one, so the labels of all of them pile up there.
+   * Each is moved into the part that belongs to its sets alone, at the roomiest
+   * point where it touches no label placed before it. Returns the regions left
+   * without such a point; their labels show on hover only.
+   */
+  private separateIntersectionLabels(regions: RegionDatum[], circles: CircleLayout[], fixed: LabelBox[]): Set<string> {
+    const crowded = new Set<string>();
+    const fontPx = parseFontSizePx(DEFAULT_CHART_TEXT_SIZE);
+    const placed = [...fixed];
+    const byPriority = [...regions].sort((a, b) => b.sets.length - a.sets.length || b.value - a.value);
+
+    for (const region of byPriority) {
+      const inside = circles.filter(c => region.sets.includes(c.id));
+      const outside = circles.filter(c => !region.sets.includes(c.id));
+      /** Distance to the nearest border of the area exclusive to the region; negative outside it. */
+      const clearance = (x: number, y: number) => Math.min(
+        ...inside.map(c => c.r - Math.hypot(x - c.cx, y - c.cy)),
+        ...outside.map(c => Math.hypot(x - c.cx, y - c.cy) - c.r),
+      );
+      const isFree = (x: number, y: number) => {
+        const box = labelBox(region.name, x, y, fontPx, 'normal');
+        return !placed.some(p => boxesOverlap(p, box));
+      };
+
+      const overlapsAnother = outside.some(c => Math.hypot(region.labelX - c.cx, region.labelY - c.cy) - c.r < fontPx);
+      if (overlapsAnother || !isFree(region.labelX, region.labelY)) {
+        const x1 = Math.max(...inside.map(c => c.cx - c.r)), x2 = Math.min(...inside.map(c => c.cx + c.r));
+        const y1 = Math.max(...inside.map(c => c.cy - c.r)), y2 = Math.min(...inside.map(c => c.cy + c.r));
+        const steps = 32;
+        let best: { x: number; y: number; room: number } | null = null;
+        for (let i = 1; i < steps; i++) {
+          for (let j = 1; j < steps; j++) {
+            const x = x1 + ((x2 - x1) * i) / steps, y = y1 + ((y2 - y1) * j) / steps;
+            const room = clearance(x, y);
+            if (room > 0 && room > (best?.room ?? 0) && isFree(x, y)) best = { x, y, room };
+          }
+        }
+        if (!best) {
+          crowded.add(region.key);
+          continue;
+        }
+        region.labelX = best.x;
+        region.labelY = best.y;
+      }
+      placed.push(labelBox(region.name, region.labelX, region.labelY, fontPx, 'normal'));
+    }
+    return crowded;
+  }
+
+  private renderLabels(regions: RegionDatum[], circles: CircleLayout[], animate: boolean): void {
     const dlCfg = (this.config as any).dataLabels || {};
     const showSetLabels = dlCfg.enabled !== false;
     const showIntersectionLabels = dlCfg.intersections?.enabled !== false;
     const dlFontSize = (dlCfg.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
-    const dlColor = dlCfg.color || (dlCfg.style?.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const dlColor = dlCfg.color || (dlCfg.style?.color as string) || this.autoLabelColor();
+    const halo = this.labelHaloColor();
     const dlFontWeight = (dlCfg.style?.fontWeight as string) || 'bold';
 
     const setRegions = regions.filter(r => r.sets.length === 1);
     const interLabelRegions = regions.filter(r => r.sets.length >= 2);
+    const setBoxes = showSetLabels
+      ? setRegions.map(r => labelBox(this.setLabelText(r), r.labelX, r.labelY, parseFontSizePx(dlFontSize), dlFontWeight))
+      : [];
+    const crowded = circles.length > 2
+      ? this.separateIntersectionLabels(interLabelRegions, circles, setBoxes)
+      : new Set<string>();
 
     if (showSetLabels) {
       const circleLabels = this.group.selectAll<SVGTextElement, RegionDatum>('.katucharts-venn-set-label')
@@ -359,17 +445,10 @@ export class VennChart extends BaseSeries {
         .attr('font-weight', dlFontWeight)
         .attr('fill', dlColor)
         .style('pointer-events', 'none')
-        .style('text-shadow', '0 0 4px #fff, 0 0 4px #fff');
+        .style('text-shadow', `0 0 4px ${halo}, 0 0 4px ${halo}`);
 
       circleLabels.each((d: RegionDatum, i: number, nodes: ArrayLike<SVGTextElement>) => {
-        const raw = dlCfg.formatter
-          ? dlCfg.formatter.call({
-              point: { name: d.name, y: d.value, sets: d.sets },
-              series: { name: this.config.name },
-              x: d.name, y: d.value,
-            })
-          : d.name;
-        renderWrappedLabel(nodes[i], String(raw ?? ''), d.labelX);
+        renderWrappedLabel(nodes[i], this.setLabelText(d), d.labelX);
       });
 
       if (animate) {
@@ -388,9 +467,9 @@ export class VennChart extends BaseSeries {
       .attr('text-anchor', 'middle')
       .attr('dominant-baseline', 'central')
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
-      .attr('fill', DEFAULT_CHART_TEXT_COLOR)
+      .attr('fill', this.autoLabelColor())
       .style('pointer-events', 'none')
-      .style('text-shadow', '0 0 3px #fff, 0 0 3px #fff')
+      .style('text-shadow', this.labelHalo())
       .attr('opacity', showIntersectionLabels ? 1 : 0);
 
     interLabels.each((d: RegionDatum, i: number, nodes: ArrayLike<SVGTextElement>) => {
@@ -400,7 +479,8 @@ export class VennChart extends BaseSeries {
     const groupNode = this.group;
     interLabels.each(function(d: RegionDatum) {
       const textEl = this as SVGGraphicsElement;
-      if (!showIntersectionLabels) {
+      if (!showIntersectionLabels || crowded.has(d.key)) {
+        textEl.setAttribute('opacity', '0');
         (textEl as any).__autoHidden = true;
         return;
       }

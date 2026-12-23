@@ -3,7 +3,7 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, measureTextWidth } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, measureTextWidth, fitTextToWidth } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -466,31 +466,7 @@ export class GanttChart extends BaseSeries {
         .attr('fill', color)
         .attr('stroke', 'none');
 
-      const taskName = d.name || '';
-      const maxTextWidth = Math.max(0, barWidth - 8);
-      const fontSize = 10;
-      let truncatedName = taskName;
-
-      if (maxTextWidth > 0 && measureTextWidth(taskName, fontSize) > maxTextWidth) {
-        for (let i = taskName.length; i > 0; i--) {
-          const candidate = taskName.substring(0, i) + '…';
-          if (measureTextWidth(candidate, fontSize) <= maxTextWidth) {
-            truncatedName = candidate;
-            break;
-          }
-        }
-        if (measureTextWidth(truncatedName, fontSize) > maxTextWidth) {
-          truncatedName = '…';
-        }
-      }
-
-      this.group.append('text')
-        .attr('x', x1 + 4)
-        .attr('y', y + barHeight / 2)
-        .attr('dy', '0.35em')
-        .attr('font-size', '10px')
-        .attr('fill', '#fff')
-        .text(truncatedName);
+      this.renderTaskName(String(d.name ?? ''), x1, x1 + finalWidth, y + barHeight / 2);
 
       el.style('cursor', 'pointer');
       el.on('mouseover', (event: MouseEvent) => {
@@ -514,6 +490,38 @@ export class GanttChart extends BaseSeries {
         this.firePointClick(d, i, event);
       });
     });
+  }
+
+  /**
+   * Task name inside its bar, or beside the bar when it does not fit there and
+   * the row has room; shortened (full name on hover) only when neither works.
+   */
+  private renderTaskName(name: string, x1: number, x2: number, y: number): void {
+    if (!name) return;
+    const pad = 4;
+    const fontPx = 10;
+    const width = measureTextWidth(name, fontPx);
+    const inside = x2 - x1 - pad * 2;
+    const { plotArea, chartWidth } = this.context;
+    /** The plot clip lets content run a little past the plot; stay inside both it and the chart. */
+    const rightEdge = Math.min(plotArea.width + 20, (chartWidth ?? Infinity) - plotArea.x - 2);
+
+    const text = this.group.append('text')
+      .attr('class', 'katucharts-gantt-label')
+      .attr('y', y)
+      .attr('dy', '0.35em')
+      .attr('font-size', `${fontPx}px`);
+
+    if (width <= inside) {
+      text.attr('x', x1 + pad).attr('fill', '#fff').text(name);
+    } else if (x2 + pad + width <= rightEdge) {
+      text.attr('x', x2 + pad).attr('fill', this.autoLabelColor()).text(name);
+    } else if (x1 - pad - width >= 0) {
+      text.attr('x', x1 - pad).attr('text-anchor', 'end').attr('fill', this.autoLabelColor()).text(name);
+    } else {
+      text.attr('x', x1 + pad).attr('fill', '#fff').text(fitTextToWidth(name, Math.max(0, inside), fontPx));
+      text.append('title').text(name);
+    }
   }
 
   getDataExtents() {

@@ -5,7 +5,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, SankeyNodeOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -570,7 +570,7 @@ export class DependencyWheelChart extends BaseSeries {
       .on('click', handleRibbonClick);
 
     const dlCfg = this.config.dataLabels || {};
-    const dlColor = dlCfg.color || (dlCfg.style?.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const dlColor = dlCfg.color || (dlCfg.style?.color as string) || this.autoLabelColor();
     const dlFontSize = (dlCfg.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     /**
      * Use parseFontSizePx (not parseFloat) so rem/clamp font sizes resolve to real pixels — otherwise
@@ -704,6 +704,7 @@ export class DependencyWheelChart extends BaseSeries {
           .attr('text-anchor', 'middle')
           .attr('dominant-baseline', 'central')
           .text(txt);
+        if (txt !== names[l.index]) self.append('title').text(names[l.index]);
       });
 
       if (animate) {
@@ -849,6 +850,12 @@ export class DependencyWheelChart extends BaseSeries {
         .attr('x', (l: any) => textX(l))
         .attr('y', (l: any) => l.ly)
         .text((l: any) => (l.visible && budgetFor(l) >= ellipsisW) ? truncateToWidth(names[l.index] || '', budgetFor(l)) : '');
+      labels.each(function (this: SVGTextElement, l: any) {
+        const full = names[l.index] || '';
+        if (this.textContent && this.textContent !== full) {
+          select(this).style('pointer-events', 'auto').append('title').text(full);
+        }
+      });
 
       if (animate) {
         connectors.transition('enter').duration(300).delay(labelDelay).ease(EASE_ENTRY).attr('opacity', 0.8);

@@ -55,7 +55,47 @@ export class OptionsParser {
     const themeFragment = userOptions.theme ? getTheme(userOptions.theme) : undefined;
     const merged = this.mergeWithDefaults(userOptions, themeFragment);
     const normalized = this.normalize(merged);
+    this.hideRowPositionLabels(normalized, userOptions);
     return this.toInternal(normalized);
+  }
+
+  /**
+   * Gantt rows and forest plot studies are laid out by position, so numbers on
+   * their y axis mean nothing, and on a forest plot they print over the study
+   * names. They are hidden unless the user configured the ticks or labels.
+   *
+   * The result is fed back into `parse` by `chart.update`, where a hidden label
+   * looks like a user setting: `_rowLabelsHidden` keeps the tick length to
+   * restore when the axis stops being a row axis.
+   */
+  private hideRowPositionLabels(options: KatuChartsOptions, userOptions: KatuChartsOptions): void {
+    const yAxes = options.yAxis as any[];
+    const asList = (a: unknown): any[] => (Array.isArray(a) ? a : a ? [a] : []);
+    const userAxes = asList(userOptions.yAxis);
+    const globalAxes = asList(globalOptions.yAxis);
+
+    yAxes.forEach((ax, i) => {
+      if (!ax) return;
+      const isConfigured = (a: any): boolean => !!a && (
+        a.categories?.length > 0 || a.tickPositions != null || a.tickInterval != null || a.tickAmount != null
+        || a.labels?.enabled !== undefined || a.labels?.formatter != null || a.labels?.format != null
+      );
+      let configured = isConfigured(userAxes[i]) || isConfigured(globalAxes[Array.isArray(globalOptions.yAxis) ? i : 0]);
+      if (ax._rowLabelsHidden !== undefined) {
+        configured = ax.labels?.enabled !== false;
+        ax.labels = { ...ax.labels, enabled: true };
+        ax.tickLength = ax._rowLabelsHidden;
+        delete ax._rowLabelsHidden;
+      }
+      const series = (options.series as any[]).filter(s => (typeof s.yAxis === 'number' ? s.yAxis : 0) === i);
+      const rowsOnly = series.length > 0 && series.every(s => s.type === 'gantt'
+        || (s.type === 'forestplot' && s.showStudyLabels !== false && Array.isArray(s.data) && s.data.some((d: any) => d?.name)));
+      if (!rowsOnly || configured) return;
+
+      ax._rowLabelsHidden = ax.tickLength ?? 10;
+      ax.labels = { ...ax.labels, enabled: false };
+      ax.tickLength = 0;
+    });
   }
 
   /**

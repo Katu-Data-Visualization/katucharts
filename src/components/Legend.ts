@@ -3,7 +3,7 @@ import type { LegendOptions, PlotArea } from '../types/options';
 import { EventBus } from '../core/EventBus';
 import { templateFormat, stripHtmlTags } from '../utils/format';
 import type { BaseSeries } from '../series/BaseSeries';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, readableTextColor, measureTextWidth } from '../utils/chartText';
+import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, readableTextColor, measureTextWidth, isDarkBackground } from '../utils/chartText';
 
 /**
  * Rows shown per page when a wide series list is laid out as a paged grid.
@@ -191,7 +191,7 @@ export class Legend {
         .attr('y', padding + 10)
         .attr('font-size', titleStyle.fontSize as string || DEFAULT_CHART_TEXT_SIZE)
         .attr('font-weight', titleStyle.fontWeight as string || 'bold')
-        .attr('fill', titleStyle.color as string || '#333')
+        .attr('fill', titleStyle.color as string || (isDarkBackground((this.config as any)._backgroundColor) ? '#f3f4f6' : '#333'))
         .text(this.config.title.text);
       offsetY += 20;
     }

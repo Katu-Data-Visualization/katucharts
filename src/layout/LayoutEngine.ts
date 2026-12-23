@@ -6,6 +6,18 @@ import type { InternalConfig, PlotArea } from '../types/options';
 import { DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
 import { NO_AXES_TYPES } from '../core/chartTypes';
 import { Legend, LEGEND_MAX_GRID_ROWS } from '../components/Legend';
+import { formatLinearTick, idealTickCount, niceTicks } from '../axis/Axis';
+import { stepValues } from '../utils/math';
+import {
+  HEATMAP_COLOR_AXIS_HEIGHT, MAP_COLOR_AXIS_BAND, heatmapColorAxisWidth, isHeatmapColorAxisShown, mapColorAxisSpace,
+} from '../utils/colorAxis';
+import { FOREST_LABEL_GAP, forestLabelWidths } from '../utils/forestPlotLabels';
+
+/** Distance below the plot at which a heatmap color axis is drawn when the user sized the bottom margin. */
+const DEFAULT_COLOR_AXIS_OFFSET = 60;
+
+/** d3-axis draws tick labels this far from the axis line (tick size + padding). */
+const TICK_LABEL_OFFSET = 9;
 
 export interface LayoutResult {
   plotArea: PlotArea;
@@ -13,6 +25,10 @@ export interface LayoutResult {
   subtitleArea: { x: number; y: number; width: number; height: number };
   legendArea: { x: number; y: number; width: number; height: number };
   captionArea: { x: number; y: number; width: number; height: number };
+  /** Distance from the plot bottom to a horizontal heatmap color axis. */
+  colorAxisOffset: number;
+  /** Width of the study names a forest plot draws left of the plot, including their gap. */
+  sideLabelWidth: number;
 }
 
 export class LayoutEngine {
@@ -92,8 +108,28 @@ export class LayoutEngine {
     const layoutConfig = inv
       ? { ...config, xAxis: config.yAxis, yAxis: config.xAxis } as InternalConfig
       : config;
-    const yAxisLeftWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, true, chartHeight, chartWidth);
-    const yAxisRightWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, false, chartHeight, chartWidth);
+    let yAxisLeftWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, true, chartHeight, chartWidth);
+    let yAxisRightWidth = isNonCartesian ? 0 : this.estimateAxisWidth(layoutConfig, false, chartHeight, chartWidth);
+    if (!isNonCartesian) {
+      const roughPlotHeight = chartHeight - top - bottom - 40;
+      yAxisLeftWidth = Math.max(yAxisLeftWidth, this.fixedRangeLabelSpace(layoutConfig, true, roughPlotHeight) - left);
+      yAxisRightWidth = Math.max(yAxisRightWidth, this.fixedRangeLabelSpace(layoutConfig, false, roughPlotHeight) - right);
+    }
+
+    const forest = inv ? null : forestLabelWidths(config, chartWidth);
+    const sideLabelWidth = forest && forest.names > 0 ? forest.names + FOREST_LABEL_GAP : 0;
+    if (forest && sideLabelWidth > 0) {
+      const leftAxes = config.yAxis.filter(a => !a.opposite && a.visible !== false);
+      if (leftAxes.some(a => a.labels?.enabled !== false)) {
+        yAxisLeftWidth += sideLabelWidth;
+      } else {
+        const titleSpace = leftAxes.some(a => a.title?.text) ? 20 : 0;
+        yAxisLeftWidth = Math.max(yAxisLeftWidth, sideLabelWidth + titleSpace + 4 - left);
+      }
+    }
+    if (forest && forest.estimates > 0) {
+      yAxisRightWidth = Math.max(yAxisRightWidth, forest.estimates + FOREST_LABEL_GAP + 4 - right);
+    }
     /**
      * The horizontal space the category axis actually spans (chart minus side
      * margins and any value axes). Passing it lets the label-band estimate size
@@ -110,8 +146,31 @@ export class LayoutEngine {
     top += xAxisTopHeight;
 
     let colorAxisRightWidth = 0;
-    if (hasHeatmap && config.colorAxis?.length > 0 && config.legend?.layout === 'vertical') {
-      colorAxisRightWidth = 55;
+    let colorAxisOffset = DEFAULT_COLOR_AXIS_OFFSET;
+    const heatmap = config.series.find(s => s._internalType === 'heatmap'
+      && isHeatmapColorAxisShown(config.legend, (s as any).colorAxis));
+    if (heatmap && config.legend?.layout === 'vertical') {
+      colorAxisRightWidth = Math.max(55, heatmapColorAxisWidth((heatmap as any).colorAxis, heatmap._processedData || []));
+    } else if (heatmap) {
+      const { margin, marginBottom, spacingBottom } = config.chart;
+      if (margin !== undefined || marginBottom !== undefined || spacingBottom !== undefined) {
+        const room = bottom + (marginBottom !== undefined ? 0 : xAxisBottomHeight);
+        colorAxisOffset = Math.max(20, Math.min(DEFAULT_COLOR_AXIS_OFFSET, room - HEATMAP_COLOR_AXIS_HEIGHT));
+      } else {
+        colorAxisOffset = xAxisBottomHeight + 10;
+        bottom += 10 + HEATMAP_COLOR_AXIS_HEIGHT;
+      }
+    }
+
+    const mapAxis = mapColorAxisSpace(config);
+    let mapAxisBand = 0;
+    if (mapAxis) {
+      colorAxisRightWidth = Math.max(colorAxisRightWidth, mapAxis.width - right);
+      if (mapAxis.horizontal) {
+        mapAxisBand = MAP_COLOR_AXIS_BAND;
+        const bottomLegend = !isSideLegend && legendPosition === 'bottom' ? legendHeight : 0;
+        bottom = Math.max(bottom, bottomLegend + mapAxisBand);
+      }
     }
 
     /**
@@ -172,7 +231,7 @@ export class LayoutEngine {
           }
         : {
             x: 0,
-            y: legendPosition === 'top' ? top - xAxisTopHeight - legendHeight : chartHeight - bottom,
+            y: legendPosition === 'top' ? top - xAxisTopHeight - legendHeight : chartHeight - bottom + mapAxisBand,
             width: chartWidth,
             height: legendHeight,
           },
@@ -182,6 +241,8 @@ export class LayoutEngine {
         width: chartWidth - spacing.left - spacing.right,
         height: captionTextHeight,
       },
+      colorAxisOffset,
+      sideLabelWidth,
     };
   }
 
@@ -439,6 +500,33 @@ export class LayoutEngine {
       return Math.max(20, charCount * 7 + 10);
     }
     return 25;
+  }
+
+  /**
+   * Distance from the plot to the outer end of the tick labels of an axis whose
+   * range is fixed by the user. The ticks are known before layout in that case,
+   * so the labels are measured: "0.25" is much wider than the "1" its maximum
+   * suggests. Zero when the labels cannot be predicted.
+   */
+  private fixedRangeLabelSpace(config: InternalConfig, isLeft: boolean, plotHeight: number): number {
+    let space = 0;
+    for (const axis of config.yAxis) {
+      if (!!axis.opposite === isLeft || axis.visible === false || axis.labels?.enabled === false) continue;
+      if (axis.categories?.length || (axis.type && axis.type !== 'linear') || axis.labels?.formatter) continue;
+      if (axis.min == null || axis.max == null || !(axis.max > axis.min)) continue;
+      const ticks = axis.tickPositions
+        ?? (axis.tickInterval
+          ? stepValues(axis.min, axis.max, axis.tickInterval)
+          : niceTicks(axis.min, axis.max, idealTickCount(Math.max(0, plotHeight), axis.tickPixelInterval)));
+      if (ticks.length === 0) continue;
+      const fontPx = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
+      const weight = String(axis.labels?.style?.fontWeight ?? 'normal');
+      const widest = Math.max(...ticks.map(t => measureTextWidth(formatLinearTick(t, ticks), fontPx, weight)));
+      const labels = widest + TICK_LABEL_OFFSET;
+      const title = axis.title?.text ? Math.max(45, labels + 10) + 12 : 0;
+      space = Math.max(space, labels + 2, title);
+    }
+    return Math.ceil(space);
   }
 
   private estimateAxisHeight(config: InternalConfig, chartWidth = 600, opposite = false, plotWidthHint?: number): number {

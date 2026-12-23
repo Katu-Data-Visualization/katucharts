@@ -7,23 +7,15 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, ColorAxisOptions, BorderRadiusOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { stepValues, arrayMin, arrayMax } from '../../utils/math';
+import { arrayMax } from '../../utils/math';
+import { cellValue, colorAxisRange, colorAxisTicks, heatmapValues, isHeatmapColorAxisShown } from '../../utils/colorAxis';
 import { HOVER_DURATION, EASE_HOVER } from '../../core/animationConstants';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, readableTextColor } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, parseFontSizePx, readableTextColor } from '../../utils/chartText';
 
 function resolveBorderRadius(val: number | BorderRadiusOptions | undefined): number {
   if (val === undefined) return 4;
   if (typeof val === 'number') return val;
   return val.radius ?? 4;
-}
-
-/**
- * The number a cell is coloured by. An explicit `value` or `z` wins even when
- * it is null (a cell with no data, drawn in nullColor); only when neither is
- * given does `y` serve as the value, since otherwise `y` is the row.
- */
-function cellValue(d: any): number | null | undefined {
-  return d.value !== undefined ? d.value : d.z !== undefined ? d.z : d.y;
 }
 
 export class HeatmapChart extends BaseSeries {
@@ -38,11 +30,7 @@ export class HeatmapChart extends BaseSeries {
     const data = this.data;
 
     const colorAxisCfg: ColorAxisOptions = (this.config as any).colorAxis || {};
-    const values = data
-      .map(cellValue)
-      .filter((v): v is number => typeof v === 'number');
-    const minVal = colorAxisCfg.min ?? (values.length > 0 ? arrayMin(values, Infinity) : 0);
-    const maxVal = colorAxisCfg.max ?? (values.length > 0 ? arrayMax(values, -Infinity) : 1);
+    const { min: minVal, max: maxVal } = colorAxisRange(colorAxisCfg, heatmapValues(data));
     const nullColor = this.config.nullColor ?? '#e4e4e4';
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
@@ -325,12 +313,14 @@ export class HeatmapChart extends BaseSeries {
     minVal: number, maxVal: number
   ): void {
     const colorAxisCfg: ColorAxisOptions = (this.config as any).colorAxis || {};
-    if (colorAxisCfg.labels?.enabled === false) return;
-
     const { plotArea } = this.context;
     const legendCfg = this.context.legendConfig || {};
+    const parentGroup = this.context.plotGroup || this.group;
+    parentGroup.selectAll('.katucharts-color-axis').remove();
+    if (!isHeatmapColorAxisShown(legendCfg as any, colorAxisCfg)) return;
+
     const isVertical = legendCfg.layout === 'vertical';
-    const steps = 50;
+    const horizontalY = plotArea.height + (this.context.colorAxisOffset ?? 60);
 
     /**
      * The color legend group lives in the plot group (offset by the y-axis label
@@ -343,8 +333,6 @@ export class HeatmapChart extends BaseSeries {
         ? (this.context.chartWidth - barWidth) / 2 - plotArea.x
         : (plotArea.width - barWidth) / 2;
 
-    const parentGroup = this.context.plotGroup || this.group;
-    parentGroup.selectAll('.katucharts-color-axis').remove();
     const axisGroup = parentGroup.append('g')
       .attr('class', 'katucharts-color-axis');
 
@@ -353,36 +341,14 @@ export class HeatmapChart extends BaseSeries {
     const fontColor = (labelStyle.color as string) || this.autoLabelColor();
 
     const range = maxVal - minVal;
-    let ticks: number[] = [];
-    let precision: number;
-
-    if (range === 0) {
-      ticks = [minVal];
-      precision = 0;
-    } else {
-      const rawStep = range / 6;
-      const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-      const nice = [1, 2, 2.5, 5, 10].find(n => n * mag >= rawStep)! * mag;
-      const tickStart = Math.ceil(minVal / nice) * nice;
-      for (const v of stepValues(tickStart, maxVal, nice, 1000, nice * 0.01)) {
-        ticks.push(Math.round(v * 1e6) / 1e6);
-      }
-      /**
-       * Only pin the exact min/max endpoints when they are not already represented
-       * by a neighbouring nice tick — otherwise the endpoint label collides with the
-       * adjacent tick label (e.g. a "60" tick sitting under a forced "63" maximum).
-       */
-      if (ticks.length === 0 || ticks[0] - minVal > nice * 0.5) ticks.unshift(minVal);
-      if (maxVal - ticks[ticks.length - 1] > nice * 0.5) ticks.push(maxVal);
-      precision = nice >= 1 ? 0 : nice >= 0.1 ? 1 : 2;
-    }
+    const { ticks, precision } = colorAxisTicks(minVal, maxVal);
 
     if (colorAxisCfg.dataClasses && colorAxisCfg.dataClasses.length > 0) {
       const classes = colorAxisCfg.dataClasses;
       const barWidth = Math.min(plotArea.width * 0.6, 300);
       const barHeight = 12;
       const x = centeredX(barWidth);
-      const y = plotArea.height + 60;
+      const y = horizontalY;
       const segW = barWidth / classes.length;
       for (let i = 0; i < classes.length; i++) {
         const cls = classes[i];
@@ -394,11 +360,13 @@ export class HeatmapChart extends BaseSeries {
           .attr('rx', i === 0 ? 2 : 0)
           .attr('ry', i === 0 ? 2 : 0);
         if (cls.name) {
-          axisGroup.append('text')
+          const shown = fitTextToWidth(cls.name, segW - 4, parseFontSizePx(fontSize));
+          const label = axisGroup.append('text')
             .attr('x', x + i * segW + segW / 2).attr('y', y + barHeight + 30)
             .attr('font-size', fontSize).attr('fill', fontColor)
             .attr('text-anchor', 'middle')
-            .text(cls.name);
+            .text(shown);
+          if (shown !== cls.name) label.append('title').text(cls.name);
         }
       }
       return;
@@ -454,7 +422,7 @@ export class HeatmapChart extends BaseSeries {
       const barHeight = 12;
       const barWidth = Math.min(plotArea.width * 0.6, 300);
       const x = centeredX(barWidth);
-      const y = plotArea.height + 60;
+      const y = horizontalY;
 
       const defs = axisGroup.append('defs');
       const segCount = ticks.length - 1;

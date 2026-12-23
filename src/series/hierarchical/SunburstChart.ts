@@ -662,6 +662,7 @@ export class SunburstChart extends BaseSeries {
             .attr('dy', li === 0 ? `${startDy}px` : `${fontSize * 1.2}px`)
             .text(line);
         });
+        if (lines.some(l => l.endsWith('\u2026'))) el.append('title').text(name);
       });
   }
 

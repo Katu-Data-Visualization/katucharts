@@ -25,7 +25,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
-import { arrayMin, arrayMax } from '../../utils/math';
+import { MAP_COLOR_AXIS_GAP, colorAxisRange, formatMapColorAxisLabel, isMapColorAxisShown, mapValues } from '../../utils/colorAxis';
 
 const colorSchemeMap: Record<string, (t: number) => string> = {
   'blues': interpolateBlues,
@@ -94,9 +94,8 @@ export class MapChart extends BaseSeries {
     }
 
     const colorAxisCfg = cfg.colorAxis || {};
-    const values = this.data.map(d => d.y ?? (d as any).value).filter(v => v != null);
-    const minVal = colorAxisCfg.min ?? (values.length ? arrayMin(values, Infinity) : 0);
-    const maxVal = colorAxisCfg.max ?? (values.length ? arrayMax(values, -Infinity) : 1);
+    const values = mapValues(this.data);
+    const { min: minVal, max: maxVal } = colorAxisRange(colorAxisCfg, values);
 
     if (Array.isArray(colorAxisCfg.stops) && colorAxisCfg.stops.length >= 2) {
       const span = (maxVal - minVal) || 1;
@@ -166,7 +165,7 @@ export class MapChart extends BaseSeries {
 
     this.renderMapLabels(pathGen, featuresToRender, featureField);
 
-    if (colorAxisCfg.enabled !== false && values.length > 0) {
+    if (isMapColorAxisShown(this.context.legendConfig as any, colorAxisCfg) && values.length > 0) {
       this.renderColorAxis(minVal, maxVal, colorAxisCfg);
     }
 
@@ -346,7 +345,7 @@ export class MapChart extends BaseSeries {
     const { plotArea } = this.context;
     const barWidth = cfg.width ?? 12;
     const barHeight = cfg.height ?? plotArea.height * 0.5;
-    const x = plotArea.width + 15;
+    const x = plotArea.width + MAP_COLOR_AXIS_GAP;
     const y = (plotArea.height - barHeight) / 2;
     const steps = 60;
 
@@ -376,8 +375,7 @@ export class MapChart extends BaseSeries {
 
     const labelFontSize = (labels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const labelColor = this.autoLabelColor(labels.style?.color as string);
-    const formatFn = labels.formatter;
-    const fmt = (v: number) => formatFn ? formatFn.call({ value: v }) : String(Math.round(v));
+    const fmt = (v: number) => formatMapColorAxisLabel(cfg, v);
 
     axisGroup.append('text')
       .attr('x', x + barWidth + 4).attr('y', y + barHeight)
@@ -444,8 +442,7 @@ export class MapChart extends BaseSeries {
 
     const labelFontSize = (labels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const labelColor = this.autoLabelColor(labels.style?.color as string);
-    const formatFn = labels.formatter;
-    const fmt = (v: number) => formatFn ? formatFn.call({ value: v }) : String(Math.round(v));
+    const fmt = (v: number) => formatMapColorAxisLabel(cfg, v);
 
     axisGroup.append('text')
       .attr('x', x).attr('y', y + barHeight + 12)

@@ -13,7 +13,7 @@ import { BaseSeries } from '../../BaseSeries';
 import type { InternalSeriesConfig } from '../../../types/options';
 import { getColorInterpolator } from './CircosColorScales';
 import type { CircosColorScaleName } from './CircosTypes';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, readableTextColor } from '../../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -140,7 +140,8 @@ export class CircosHeatmapChart extends BaseSeries {
     }
 
     this.renderRowLabels(g, rows, rowAngle, rowGapRad, ringAreaOuter + 12);
-    this.renderColumnLabels(g, columns, ringAreaInner, colHeight);
+    const firstRowFills = columns.map((_, ci) => interpolator(valueScale(rows[0].values[ci] ?? 0)));
+    this.renderColumnLabels(g, columns, ringAreaInner, colHeight, rowAngle, firstRowFills);
 
     if (animate) {
       this.emitAfterAnimate(entryDur + 100);
@@ -180,30 +181,44 @@ export class CircosHeatmapChart extends BaseSeries {
 
   /**
    * Column labels as small text at the innermost ring edge,
-   * positioned radially to indicate which radial band = which column.
+   * positioned radially to indicate which radial band = which column. They sit
+   * on the first row's cells, so each takes its color from the cell under it.
    */
   private renderColumnLabels(
     g: any,
     columns: string[],
     innerR: number,
     colHeight: number,
+    rowAngle: number,
+    fills: string[],
   ): void {
     const refAngle = -Math.PI / 2;
+    const fontPx = Math.min(parseFloat(DEFAULT_CHART_TEXT_SIZE), colHeight * 0.7);
     for (let ci = 0; ci < columns.length; ci++) {
       const midR = innerR + ci * colHeight + colHeight / 2;
       const lx = midR * Math.cos(refAngle) + 4;
       const ly = midR * Math.sin(refAngle);
 
-      g.append('text')
+      const color = readableTextColor(fills[ci]);
+      const label = g.append('text')
         .attr('class', 'katucharts-circos-hm-col-label')
         .attr('x', lx)
         .attr('y', ly)
         .attr('text-anchor', 'start')
         .attr('dominant-baseline', 'central')
-        .attr('font-size', Math.min(parseFloat(DEFAULT_CHART_TEXT_SIZE), colHeight * 0.7) + 'px')
-        .attr('fill', this.autoLabelColor())
+        .attr('font-size', `${fontPx}px`)
+        .attr('fill', color)
         .style('pointer-events', 'none')
         .text(columns[ci]);
+
+      /** A name wider than its cell runs over neighbours of any color, so it carries its own outline. */
+      const cellWidth = rowAngle >= Math.PI / 2 ? midR : midR * Math.sin(rowAngle);
+      if (4 + measureTextWidth(columns[ci], fontPx) > cellWidth) {
+        label.attr('stroke', readableTextColor(color))
+          .attr('stroke-width', 2)
+          .attr('stroke-linejoin', 'round')
+          .attr('paint-order', 'stroke');
+      }
     }
   }
 

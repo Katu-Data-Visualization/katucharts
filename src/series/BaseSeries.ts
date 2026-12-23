@@ -41,6 +41,8 @@ export interface SeriesContext {
   allSeries?: BaseSeries[];
   inverted?: boolean;
   legendConfig?: { align?: string; layout?: string; verticalAlign?: string; [key: string]: any };
+  /** Distance from the plot bottom to a horizontal heatmap color axis. */
+  colorAxisOffset?: number;
   pane?: { size?: string | number; [key: string]: any };
   /** Chart background — lets labels drawn on it pick a readable color automatically. */
   backgroundColor?: string;

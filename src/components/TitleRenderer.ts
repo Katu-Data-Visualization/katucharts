@@ -8,7 +8,7 @@
 import type { SVGRenderer } from '../core/SVGRenderer';
 import type { LayoutResult } from '../layout/LayoutEngine';
 import type { InternalConfig } from '../types/options';
-import { parseFontSizePx } from '../utils/chartText';
+import { isDarkBackground, parseFontSizePx } from '../utils/chartText';
 
 type TitleGroup = ReturnType<SVGRenderer['createGroup']>;
 
@@ -77,6 +77,13 @@ function wrapSvgText(textEl: any, maxWidth: number, x: number, fontSize: number)
 export function renderTitles(ctx: TitleRenderContext): void {
   const { titleGroup, container, options, layout, chartWidth } = ctx;
   titleGroup.selectAll('*').remove();
+  /** Resolved here, not in the default options, so a color the user set is never mistaken for a default. */
+  const dark = isDarkBackground(options.chart?.backgroundColor);
+  const titleColor = (options.title?.style?.color as string) || (dark ? '#f3f4f6' : '#333333');
+  const softColor = dark ? '#b8bfc7' : '#666666';
+  const subtitleColor = (options.subtitle?.style?.color as string) || softColor;
+  const captionColor = (options.caption?.style?.color as string) || softColor;
+
   container.querySelectorAll('.katucharts-title-html, .katucharts-subtitle-html, .katucharts-caption-html').forEach(el => el.remove());
 
   if (options.title?.text) {
@@ -87,7 +94,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
       const div = document.createElement('div');
       div.className = 'katucharts-title-html katucharts-title';
       div.innerHTML = titleOpts.text!;
-      div.style.cssText = `position:absolute;top:${layout.titleArea.y + 5}px;left:0;width:100%;text-align:${titleOpts.align || 'center'};color:${titleOpts.style?.color as string || '#333333'};font-size:${fontSize};font-weight:${titleOpts.style?.fontWeight as string || 'bold'};pointer-events:none;box-sizing:border-box;padding:0 22px;`;
+      div.style.cssText = `position:absolute;top:${layout.titleArea.y + 5}px;left:0;width:100%;text-align:${titleOpts.align || 'center'};color:${titleColor};font-size:${fontSize};font-weight:${titleOpts.style?.fontWeight as string || 'bold'};pointer-events:none;box-sizing:border-box;padding:0 22px;`;
       container.appendChild(div);
     } else {
       const x = titleX(ctx, titleOpts.align);
@@ -97,7 +104,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
         .attr('x', x)
         .attr('y', layout.titleArea.y + parseFontSizePx(fontSize) * 1.1)
         .attr('text-anchor', textAnchor(titleOpts.align))
-        .attr('fill', titleOpts.style?.color as string || '#333333')
+        .attr('fill', titleColor)
         .attr('font-size', fontSize)
         .attr('font-weight', titleOpts.style?.fontWeight as string || 'bold')
         .text(titleOpts.text!);
@@ -113,7 +120,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
       const div = document.createElement('div');
       div.className = 'katucharts-subtitle-html katucharts-subtitle';
       div.innerHTML = subOpts.text!;
-      div.style.cssText = `position:absolute;top:${layout.subtitleArea.y + 5}px;left:0;width:100%;text-align:${subOpts.align || 'center'};color:${subOpts.style?.color as string || '#666666'};font-size:${fontSize};pointer-events:none;box-sizing:border-box;padding:0 22px;`;
+      div.style.cssText = `position:absolute;top:${layout.subtitleArea.y + 5}px;left:0;width:100%;text-align:${subOpts.align || 'center'};color:${subtitleColor};font-size:${fontSize};pointer-events:none;box-sizing:border-box;padding:0 22px;`;
       container.appendChild(div);
     } else {
       const x = titleX(ctx, subOpts.align);
@@ -123,7 +130,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
         .attr('x', x)
         .attr('y', layout.subtitleArea.y + parseFontSizePx(fontSize) * 1.1)
         .attr('text-anchor', textAnchor(subOpts.align))
-        .attr('fill', subOpts.style?.color as string || '#666666')
+        .attr('fill', subtitleColor)
         .attr('font-size', fontSize)
         .text(subOpts.text!);
       wrapSvgText(subEl, maxWidth, x, parseFontSizePx(fontSize));
@@ -137,7 +144,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
     div.className = 'katucharts-caption-html katucharts-caption';
     div.innerHTML = capOpts.text!;
     div.style.cssText = `position:absolute;top:${layout.captionArea.y}px;left:0;width:100%;`
-      + `text-align:${capOpts.align || 'left'};color:${(capOpts.style?.color as string) || '#666666'};`
+      + `text-align:${capOpts.align || 'left'};color:${captionColor};`
       + `font-size:${fontSize};line-height:1.25;box-sizing:border-box;padding:0 12px;pointer-events:none;`;
     container.appendChild(div);
   }

@@ -561,7 +561,11 @@ export class Chart {
       centerXTitleOnChart ? { ...cfg, _centerTitleOnChart: true, _chartWidth: this.chartWidth } as any : cfg,
       this.layout.plotArea
     ));
-    this.yAxes = this.options.yAxis.map(cfg => createAxis(cfg, this.layout.plotArea));
+    const { sideLabelWidth } = this.layout;
+    this.yAxes = this.options.yAxis.map(cfg => createAxis(
+      sideLabelWidth > 0 ? { ...cfg, _sideLabelWidth: sideLabelWidth } as any : cfg,
+      this.layout.plotArea
+    ));
     this.xAxes.forEach((axis, i) => this.restoreUserExtremes(axis, this.userExtremes.x[i]));
     this.yAxes.forEach((axis, i) => this.restoreUserExtremes(axis, this.userExtremes.y[i]));
   }
@@ -957,6 +961,7 @@ export class Chart {
         allSeries: this.seriesInstances,
         inverted: !!this.options.chart.inverted,
         legendConfig: this.options.legend,
+        colorAxisOffset: this.layout.colorAxisOffset,
         pane: (this.options as any).pane,
         backgroundColor: this.options.chart.backgroundColor,
         chart: this,
@@ -1074,7 +1079,9 @@ export class Chart {
       g, i, z: zByIndex.get(Number(g.getAttribute('data-series-index'))) ?? 0,
     }));
     decorated.sort((a, b) => (a.z - b.z) || (a.i - b.i));
-    for (const d of decorated) parent.appendChild(d.g);
+    /** Anything drawn after the series, such as the tick labels of a polar chart, stays above them. */
+    const above = groups[groups.length - 1].nextSibling;
+    for (const d of decorated) parent.insertBefore(d.g, above);
   }
 
   private renderLegend(): void {

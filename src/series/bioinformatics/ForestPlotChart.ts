@@ -8,7 +8,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { FOREST_LABEL_GAP, forestEstimateText, forestFontPx, forestInterval, forestNameText } from '../../utils/forestPlotLabels';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -48,16 +48,17 @@ export class ForestPlotChart extends BaseSeries {
 
     this.renderNullEffectLine(nullEffect, nullColor);
 
+    const chartWidth = this.context.chartWidth ?? plotArea.width;
+    const labelFontSize = `${forestFontPx(chartWidth)}px`;
+    const axisLabelWidth = this.yAxisLabelWidth();
+    const nameX = -(FOREST_LABEL_GAP + (yAxis.config.opposite ? 0 : axisLabelWidth));
+    const estimateX = plotArea.width + FOREST_LABEL_GAP + (yAxis.config.opposite ? axisLabelWidth : 0);
+
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
       const effectX = xAxis.getPixelForValue(d.x ?? 0);
       const rowY = yAxis.getPixelForValue(d.y ?? i);
-      let ciLower = d.custom?.ciLower ?? d.x;
-      let ciUpper = d.custom?.ciUpper ?? d.x;
-      // Normalize CI bounds so lower <= upper
-      if (ciLower > ciUpper) {
-        [ciLower, ciUpper] = [ciUpper, ciLower];
-      }
+      const { lower: ciLower, upper: ciUpper } = forestInterval(d);
       const ciLowerX = xAxis.getPixelForValue(ciLower);
       const ciUpperX = xAxis.getPixelForValue(ciUpper);
       const isSummary = d.custom?.isSummary ?? false;
@@ -109,28 +110,29 @@ export class ForestPlotChart extends BaseSeries {
       }
 
       if (showLabels && d.name) {
-        g.append('text')
-          .attr('x', -10)
+        const name = forestNameText(d, chartWidth);
+        const label = g.append('text')
+          .attr('x', nameX)
           .attr('y', rowY)
           .attr('text-anchor', 'end')
           .attr('dominant-baseline', 'central')
-          .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
+          .attr('font-size', labelFontSize)
           .attr('font-weight', isSummary ? 'bold' : 'normal')
           .attr('fill', this.autoLabelColor())
-          .text(d.name);
+          .text(name);
+        if (name !== String(d.name)) label.append('title').text(String(d.name));
       }
 
       if (showEstimates) {
-        const ciText = `${(d.x ?? 0).toFixed(2)} [${ciLower.toFixed(2)}, ${ciUpper.toFixed(2)}]`;
         g.append('text')
-          .attr('x', plotArea.width + 10)
+          .attr('x', estimateX)
           .attr('y', rowY)
           .attr('text-anchor', 'start')
           .attr('dominant-baseline', 'central')
-          .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
+          .attr('font-size', labelFontSize)
           .attr('font-family', 'monospace')
           .attr('fill', this.autoLabelColor())
-          .text(ciText);
+          .text(forestEstimateText(d));
       }
 
       this.attachRowEvents(g, d, i, effectX, rowY);
@@ -139,6 +141,17 @@ export class ForestPlotChart extends BaseSeries {
     if (animate) {
       this.emitAfterAnimate(entryDur + data.length * ENTRY_STAGGER_PER_ITEM);
     }
+  }
+
+  /** Room taken by the y-axis tick labels, which the text column on that side must clear. */
+  private yAxisLabelWidth(): number {
+    const { yAxis, plotGroup } = this.context;
+    if (!plotGroup || yAxis.config.visible === false || yAxis.config.labels?.enabled === false) return 0;
+    let width = 0;
+    plotGroup.selectAll<SVGTextElement, unknown>('.katucharts-axis-y .tick text').each(function () {
+      width = Math.max(width, this.getComputedTextLength?.() ?? 0);
+    });
+    return width > 0 ? width + 9 : 0;
   }
 
   private renderNullEffectLine(nullEffect: number, color: string): void {

@@ -26,13 +26,13 @@ export const defaultOptions: KatuChartsOptions = {
     text: undefined,
     align: 'center',
     margin: 15,
-    style: { color: '#333333', fontSize: '18px', fontWeight: 'bold' },
+    style: { fontSize: '18px', fontWeight: 'bold' },
     widthAdjust: -44,
   },
   subtitle: {
     text: undefined,
     align: 'center',
-    style: { color: '#666666', fontSize: '12px' },
+    style: { fontSize: '12px' },
     widthAdjust: -44,
   },
   xAxis: {
