@@ -31,8 +31,7 @@ export class StreamAdapter {
         if (series.addPoints) {
           series.addPoints(parsed, true, shift);
         } else {
-          for (const p of parsed) series.addPoint(p, false, shift);
-          series.addPoint(parsed[parsed.length - 1], true, shift);
+          parsed.forEach((p, i) => series.addPoint(p, i === parsed.length - 1, shift));
         }
       } else {
         series.addPoint(parsed, true, shift);
@@ -81,7 +80,7 @@ export class StreamAdapter {
           if (series.addPoints) {
             series.addPoints(result, true, shift);
           } else {
-            for (const p of result) series.addPoint(p, true, shift);
+            result.forEach((p, i) => series.addPoint(p, i === result.length - 1, shift));
           }
         } else {
           series.addPoint(result, true, shift);
