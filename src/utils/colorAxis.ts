@@ -65,7 +65,7 @@ export function colorAxisTicks(minVal: number, maxVal: number): { ticks: number[
   const ticks: number[] = [];
   const rawStep = range / 6;
   const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const nice = ([1, 2, 2.5, 5, 10].find(n => n * mag >= rawStep) ?? 10) * mag;
+  const nice = ([1, 2, 2.5, 5, 10].find(n => n * mag >= rawStep * (1 - 1e-9)) ?? 10) * mag;
   const tickStart = Math.ceil(minVal / nice) * nice;
   for (const v of stepValues(tickStart, maxVal, nice, 1000, nice * 0.01)) {
     ticks.push(correctFloat(v));
