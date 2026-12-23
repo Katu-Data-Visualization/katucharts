@@ -962,7 +962,7 @@ export class Chart {
         inverted: !!this.options.chart.inverted,
         legendConfig: this.options.legend,
         colorAxisOffset: this.layout.colorAxisOffset,
-        pane: (this.options as any).pane,
+        pane: this.options.pane,
         backgroundColor: this.options.chart.backgroundColor,
         chart: this,
       };

@@ -1194,6 +1194,8 @@ export interface KatuChartsOptions {
   /** Top-level map options (also accepted on the map series). */
   mapNavigation?: MapNavigationOptions;
   mapView?: MapViewOptions;
+  /** Dial or polar pane shared by the chart's gauge and polar series. */
+  pane?: PaneOptions | PaneOptions[];
 }
 
 /** Map view — the projection is consumed; center/zoom reserved for future use. */
@@ -1242,6 +1244,7 @@ export interface InternalConfig {
   accessibility: AccessibilityOptions;
   colors: string[];
   time?: TimeOptions;
+  pane?: PaneOptions | PaneOptions[];
 }
 
 export interface PlotArea {

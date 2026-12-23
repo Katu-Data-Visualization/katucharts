@@ -310,6 +310,7 @@ export class ChartExporter {
       xAxis: o.xAxis,
       yAxis: o.yAxis,
       colorAxis: o.colorAxis,
+      pane: o.pane,
       series: o.series,
       tooltip: o.tooltip,
       legend: o.legend,
