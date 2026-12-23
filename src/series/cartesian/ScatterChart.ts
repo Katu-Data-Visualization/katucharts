@@ -49,32 +49,18 @@ export class ScatterChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
     const color = this.getColor();
     const data = this.data.filter(d => d.y !== null && d.y !== undefined);
     const radius = this.config.marker?.radius ?? 4;
-    const hoverRadius = this.config.marker?.states?.hover?.radius ?? (radius + 3);
     const animate = this.context.animate;
     const markerSymbol = this.resolveMarkerSymbol();
-    const jitter = this.config.jitter;
 
-    this.cachedPositions = data.map(d => ({
-      cx: this.applyJitter(
-        xAxis.getPixelForValue(d.x ?? 0),
-        plotArea.width,
-        jitter?.x
-      ),
-      cy: this.applyJitter(
-        yAxis.getPixelForValue(d.y ?? 0),
-        plotArea.height,
-        jitter?.y
-      ),
-    }));
+    this.cachedPositions = this.computePositions(data);
 
     if (markerSymbol === 'circle') {
-      this.renderCircles(data, color, radius, hoverRadius, !!animate);
+      this.renderCircles(data, color, radius, !!animate);
     } else {
-      this.renderSymbols(data, color, radius, hoverRadius, markerSymbol, !!animate);
+      this.renderSymbols(data, color, radius, markerSymbol, !!animate);
     }
 
     this.renderDataLabels(
@@ -88,17 +74,22 @@ export class ScatterChart extends BaseSeries {
     }
   }
 
+  private computePositions(data: PointOptions[]): { cx: number; cy: number }[] {
+    const { xAxis, yAxis, plotArea, inverted } = this.context;
+    const jitter = this.config.jitter;
+    return data.map(d => {
+      const along = this.applyJitter(xAxis.getPixelForValue(d.x ?? 0), inverted ? plotArea.height : plotArea.width, jitter?.x);
+      const across = this.applyJitter(yAxis.getPixelForValue(d.y ?? 0), inverted ? plotArea.width : plotArea.height, jitter?.y);
+      return inverted ? { cx: across, cy: along } : { cx: along, cy: across };
+    });
+  }
+
   animateUpdate(duration: number): void {
-    const { xAxis, yAxis, plotArea } = this.context;
     const color = this.getColor();
     const data = this.data.filter(d => d.y !== null && d.y !== undefined);
     const radius = this.config.marker?.radius ?? 4;
-    const jitter = this.config.jitter;
 
-    this.cachedPositions = data.map(d => ({
-      cx: this.applyJitter(xAxis.getPixelForValue(d.x ?? 0), plotArea.width, jitter?.x),
-      cy: this.applyJitter(yAxis.getPixelForValue(d.y ?? 0), plotArea.height, jitter?.y),
-    }));
+    this.cachedPositions = this.computePositions(data);
 
     const markerSymbol = this.resolveMarkerSymbol();
     const useCircles = markerSymbol === 'circle';
@@ -115,15 +106,18 @@ export class ScatterChart extends BaseSeries {
         .attr('fill', d => this.getPointFill(d, color))
         .attr('stroke', d => d.marker?.lineColor ?? this.config.marker?.lineColor ?? color)
         .attr('stroke-width', d => d.marker?.lineWidth ?? this.config.marker?.lineWidth ?? 1)
-        .attr('opacity', this.config.opacity ?? 1);
+        .attr('opacity', this.config.opacity ?? 1)
+        .style('cursor', this.config.cursor || 'pointer');
 
-      enter.merge(circles)
+      const merged = enter.merge(circles);
+      merged
         .attr('fill', d => this.getPointFill(d, color))
         .attr('stroke', d => d.marker?.lineColor ?? this.config.marker?.lineColor ?? color)
         .transition().duration(duration)
         .attr('cx', (_, i) => this.cachedPositions[i].cx)
         .attr('cy', (_, i) => this.cachedPositions[i].cy)
         .attr('r', d => d.marker?.radius ?? radius);
+      this.attachScatterEvents(merged, data, radius, color, 'circle');
     } else {
       const symbolType = symbolMap[markerSymbol] || symbolCircle;
 
@@ -137,9 +131,11 @@ export class ScatterChart extends BaseSeries {
         .attr('fill', d => this.getPointFill(d, color))
         .attr('stroke', d => d.marker?.lineColor ?? this.config.marker?.lineColor ?? color)
         .attr('stroke-width', d => d.marker?.lineWidth ?? this.config.marker?.lineWidth ?? 1)
-        .attr('opacity', this.config.opacity ?? 1);
+        .attr('opacity', this.config.opacity ?? 1)
+        .style('cursor', this.config.cursor || 'pointer');
 
-      enter.merge(symbols)
+      const merged = enter.merge(symbols);
+      merged
         .attr('fill', d => this.getPointFill(d, color))
         .attr('stroke', d => d.marker?.lineColor ?? this.config.marker?.lineColor ?? color)
         .transition().duration(duration)
@@ -150,6 +146,7 @@ export class ScatterChart extends BaseSeries {
           const r = d.marker?.radius ?? radius;
           return d3Symbol().type(symbolType).size(Math.PI * r * r)() as string;
         });
+      this.attachScatterEvents(merged, data, radius, color, 'symbol', symbolType);
     }
 
     this.group.selectAll('.katucharts-data-labels').remove();
@@ -177,7 +174,7 @@ export class ScatterChart extends BaseSeries {
 
   private renderCircles(
     data: PointOptions[], color: string,
-    radius: number, hoverRadius: number, animate: boolean
+    radius: number, animate: boolean
   ): void {
     const circles = this.group.selectAll('.katucharts-scatter-point')
       .data(data)
@@ -201,12 +198,12 @@ export class ScatterChart extends BaseSeries {
       circles.attr('r', d => d.marker?.radius ?? radius);
     }
 
-    this.attachScatterEvents(circles, data, radius, hoverRadius, color, 'circle');
+    this.attachScatterEvents(circles, data, radius, color, 'circle');
   }
 
   private renderSymbols(
     data: PointOptions[], color: string,
-    radius: number, hoverRadius: number,
+    radius: number,
     markerSymbol: string, animate: boolean
   ): void {
     const symbolType = symbolMap[markerSymbol] || symbolCircle;
@@ -240,12 +237,12 @@ export class ScatterChart extends BaseSeries {
       symbols.attr('d', perPointPath as any);
     }
 
-    this.attachScatterEvents(symbols, data, radius, hoverRadius, color, 'symbol', symbolType);
+    this.attachScatterEvents(symbols, data, radius, color, 'symbol', symbolType);
   }
 
   private attachScatterEvents(
     elements: any, data: PointOptions[],
-    radius: number, hoverRadius: number, color: string,
+    radius: number, color: string,
     type: 'circle' | 'symbol',
     symbolType?: any
   ): void {
@@ -258,23 +255,27 @@ export class ScatterChart extends BaseSeries {
     const haloSize = haloConfig?.size ?? 10;
     const haloOpacity = haloConfig?.opacity ?? 0.25;
 
-    const halos = data.map((d, i) => {
-      return this.group.insert('circle', '.katucharts-scatter-point')
-        .attr('cx', this.cachedPositions[i].cx)
-        .attr('cy', this.cachedPositions[i].cy)
-        .attr('r', 0)
-        .attr('fill', d.color || this.config.marker?.fillColor || color)
-        .attr('opacity', 0)
-        .attr('class', 'katucharts-halo');
-    });
+    /** One halo serves every point: it moves behind the hovered one. */
+    this.group.selectAll('.katucharts-halo').remove();
+    const halo = this.group.insert('circle', ':first-child')
+      .attr('r', 0)
+      .attr('opacity', 0)
+      .attr('class', 'katucharts-halo')
+      .style('pointer-events', 'none');
 
     elements
       .on('mouseover', (event: MouseEvent, d: PointOptions) => {
         const target = event.currentTarget as SVGElement;
         const i = data.indexOf(d);
 
-        if (i >= 0 && halos[i]) {
-          halos[i].transition('halo').duration(HOVER_DURATION).ease(EASE_HOVER)
+        if (i >= 0) {
+          halo.interrupt('halo')
+            .attr('cx', this.cachedPositions[i].cx)
+            .attr('cy', this.cachedPositions[i].cy)
+            .attr('fill', d.color || this.config.marker?.fillColor || color)
+            .attr('r', 0)
+            .attr('opacity', 0)
+            .transition('halo').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('r', haloSize)
             .attr('opacity', haloOpacity);
         }
@@ -306,11 +307,9 @@ export class ScatterChart extends BaseSeries {
         const target = event.currentTarget as SVGElement;
         const i = data.indexOf(d);
 
-        if (i >= 0 && halos[i]) {
-          halos[i].transition('halo').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('r', 0)
-            .attr('opacity', 0);
-        }
+        halo.transition('halo').duration(HOVER_DURATION).ease(EASE_HOVER)
+          .attr('r', 0)
+          .attr('opacity', 0);
 
         const ptRadius = d.marker?.radius ?? radius;
 

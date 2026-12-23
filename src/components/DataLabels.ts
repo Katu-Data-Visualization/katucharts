@@ -2,6 +2,7 @@ import { Selection } from 'd3-selection';
 import type { DataLabelOptions, PointOptions, PlotArea } from '../types/options';
 import type { AxisInstance } from '../axis/Axis';
 import { templateFormat, stripHtmlTags } from '../utils/format';
+import { correctFloat } from '../utils/math';
 import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../utils/chartText';
 
 export class DataLabels {
@@ -43,7 +44,7 @@ export class DataLabels {
           point, series: { name: seriesName }, x: point.x, y: point.y,
         }));
       } else {
-        text = String(point.y);
+        text = String(typeof point.y === 'number' ? correctFloat(point.y) : point.y);
       }
 
       const x = xAxis.getPixelForValue(point.x ?? i) + (config.x ?? 0);

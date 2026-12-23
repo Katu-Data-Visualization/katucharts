@@ -24,7 +24,7 @@ export interface AxisInstance {
   config: InternalAxisConfig;
   scale: AnyScale;
   render(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea): void;
-  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number } | string[]): void;
+  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number; pointPadding?: number } | string[]): void;
   animateAxis(group: Selection<SVGGElement, unknown, null, undefined>, plotArea: PlotArea, duration: number): void;
   getPixelForValue(value: any): number;
   getValueForPixel(pixel: number): any;
@@ -36,6 +36,8 @@ export interface AxisInstance {
   userMax?: number | null;
   dataMin?: number;
   dataMax?: number;
+  /** X distance one bar occupies, when bar-like series use this axis. */
+  pointRange?: number;
   hasUserExtremes(): boolean;
   /** Applies the user range exactly (no padding) after the data domain is set. */
   applyUserExtremes(min: number, max: number): void;
@@ -140,6 +142,7 @@ class BaseAxis {
   userMax?: number | null;
   dataMin?: number;
   dataMax?: number;
+  pointRange?: number;
   private pendingAfterSetExtremes: Record<string, any> | null = null;
 
   constructor(config: InternalAxisConfig, plotArea: PlotArea) {
@@ -1061,7 +1064,7 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
     this.scale = scaleLinear().range(this.getRange()).domain([0, 1]);
   }
 
-  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number }): void {
+  updateDomain(data: { min: number; max: number; extraMinPadding?: number; extraMaxPadding?: number; pointPadding?: number }): void {
     let { min, max } = data;
     const explicitMin = this.config.min !== undefined && this.config.min !== null;
     const explicitMax = this.config.max !== undefined && this.config.max !== null;
@@ -1080,9 +1083,10 @@ export class LinearAxis extends BaseAxis implements AxisInstance {
     const originalMin = min;
     const minPadTotal = (this.config.minPadding ?? padding) + (data.extraMinPadding ?? 0);
     const maxPadTotal = padding + (data.extraMaxPadding ?? 0);
-    if (!explicitMin) min -= range * minPadTotal;
-    if (!explicitMax) max += range * maxPadTotal;
-    const allowNegative = (data.extraMinPadding ?? 0) > 0;
+    const pointPadding = data.pointPadding ?? 0;
+    if (!explicitMin) min -= range * minPadTotal + pointPadding;
+    if (!explicitMax) max += range * maxPadTotal + pointPadding;
+    const allowNegative = (data.extraMinPadding ?? 0) > 0 || pointPadding > 0;
     if (originalMin >= 0 && min < 0 && !allowNegative) min = 0;
 
     if (this.config.floor !== undefined) min = Math.max(min, this.config.floor);
@@ -1389,9 +1393,10 @@ export class DateTimeAxis extends BaseAxis implements AxisInstance {
     this.scale = makeScale().range(this.getRange()).domain([new Date(), new Date()]) as any;
   }
 
-  updateDomain(data: { min: number; max: number }): void {
-    const min = this.config.min ?? data.min;
-    const max = this.config.max ?? data.max;
+  updateDomain(data: { min: number; max: number; pointPadding?: number }): void {
+    const pointPadding = data.pointPadding ?? 0;
+    const min = this.config.min ?? data.min - pointPadding;
+    const max = this.config.max ?? data.max + pointPadding;
     (this.scale as any).domain([new Date(min), new Date(max)]).range(this.getRange());
   }
 
