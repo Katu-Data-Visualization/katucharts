@@ -6,7 +6,8 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { resolveFillPaint } from '../../utils/gradient';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { resolvePane } from '../../utils/pane';
 import { stepValues } from '../../utils/math';
 import {
   ENTRY_DURATION,
@@ -84,7 +85,7 @@ export class PolarChart extends BaseSeries {
     return all.length > 0 ? all : [this];
   }
 
-  private sharedScale(): { spokes: number; ticks: number[]; gridMax: number } {
+  private sharedScale(): { spokes: number; ticks: number[]; gridMin: number; gridMax: number } {
     const series = this.visiblePolarSeries();
     const spokes = Math.max(this.data.length, ...series.map(s => s.data.length));
     const stackTotals = new Array<number>(spokes).fill(0);
@@ -96,14 +97,19 @@ export class PolarChart extends BaseSeries {
         rawMax = Math.max(rawMax, v, stackTotals[i]);
       });
     }
-    const axisMax = this.context.yAxis?.config?.max;
-    if (typeof axisMax === 'number' && axisMax > 0) {
-      const { ticks: [niceMax] } = computePolarNiceTicks(axisMax);
-      const step = this.context.yAxis.config.tickInterval ?? (niceMax < axisMax ? niceMax : niceMax / 2);
-      return { spokes, ticks: stepValues(step, axisMax, step, 20).filter(t => t < axisMax), gridMax: axisMax };
+    const axisCfg = this.context.yAxis?.config;
+    const autoMax = computePolarNiceTicks(rawMax).gridMax;
+    const axisMax = typeof axisCfg?.max === 'number' ? axisCfg.max : null;
+    const axisMin = typeof axisCfg?.min === 'number' && axisCfg.min < (axisMax ?? autoMax) ? axisCfg.min : 0;
+    if (axisMin !== 0 || (axisMax !== null && axisMax > 0)) {
+      const gridMax = axisMax ?? autoMax;
+      const { ticks: [niceStep] } = computePolarNiceTicks(gridMax - axisMin);
+      const step = axisCfg.tickInterval ?? (niceStep < gridMax - axisMin ? niceStep : niceStep / 2);
+      const first = (Math.floor(axisMin / step) + 1) * step;
+      return { spokes, ticks: stepValues(first, gridMax, step, 20).filter(t => t < gridMax), gridMin: axisMin, gridMax };
     }
     const { ticks, gridMax } = computePolarNiceTicks(rawMax);
-    return { spokes, ticks, gridMax };
+    return { spokes, ticks, gridMin: 0, gridMax };
   }
 
   /**
@@ -138,6 +144,17 @@ export class PolarChart extends BaseSeries {
     }
   }
 
+  /** Height already stacked below this series on each spoke. */
+  private stackBases(): number[] {
+    const bases: number[] = [];
+    for (const s of this.visiblePolarSeries()) {
+      if (s === this) break;
+      if (!s.config.stacking || s.resolvePolarSubType() !== 'column') continue;
+      s.data.forEach((d, i) => { bases[i] = (bases[i] ?? 0) + Math.max(d.y ?? 0, 0); });
+    }
+    return bases;
+  }
+
   private resolvePolarSubType(): PolarSubType {
     const t = (this.config as any).polarType || (this.config as any)._polarSubType || 'area';
     if (t === 'column' || t === 'bar') return 'column';
@@ -150,13 +167,14 @@ export class PolarChart extends BaseSeries {
     const animate = this.context.animate;
     const data = this.data;
     const color = this.getColor();
-    const paneCfg = (this.context as any).pane || (this.config as any).pane;
+    const paneCfg = resolvePane(this.context.pane, (this.config as any).pane);
     const radius = computePolarRadius(plotArea.width, plotArea.height, paneCfg);
     const cx = plotArea.width / 2;
     const cy = plotArea.height / 2;
 
-    const { spokes, ticks, gridMax } = this.sharedScale();
-    const rScale = scaleLinear().domain([0, gridMax]).range([0, radius]).clamp(true);
+    const { spokes, ticks, gridMin, gridMax } = this.sharedScale();
+    const rScale = scaleLinear().domain([gridMin, gridMax]).range([0, radius]).clamp(true);
+    const lowest = Math.min(gridMin, 0);
     const markerRadius = this.config.marker?.radius ?? 4;
     const markerEnabled = this.config.marker?.enabled !== false;
     const pointPlacement = this.config.pointPlacement;
@@ -177,11 +195,11 @@ export class PolarChart extends BaseSeries {
 
     const lineGen = lineRadial<PointOptions>()
       .angle((_, i) => i * angleStep + placementOffset)
-      .radius(d => rScale(Math.max(d.y ?? 0, 0)))
-      .defined(d => d.y !== null && d.y !== undefined && d.y >= 0)
+      .radius(d => rScale(Math.max(d.y ?? 0, lowest)))
+      .defined(d => d.y !== null && d.y !== undefined && d.y >= lowest)
       .curve(curveType);
 
-    const zeroData = data.map(d => ({ ...d, y: 0 }));
+    const zeroData = data.map(d => ({ ...d, y: gridMin }));
 
     const linePath = g.append('path')
       .datum(data)
@@ -193,8 +211,8 @@ export class PolarChart extends BaseSeries {
       const areaGen = areaRadial<PointOptions>()
         .angle((_, i) => i * angleStep + placementOffset)
         .innerRadius(0)
-        .outerRadius(d => rScale(Math.max(d.y ?? 0, 0)))
-        .defined(d => d.y !== null && d.y !== undefined && d.y >= 0)
+        .outerRadius(d => rScale(Math.max(d.y ?? 0, lowest)))
+        .defined(d => d.y !== null && d.y !== undefined && d.y >= lowest)
         .curve(curveType);
 
       const areaPath = g.append('path')
@@ -226,8 +244,8 @@ export class PolarChart extends BaseSeries {
         .data(data)
         .join('circle')
         .attr('class', 'katucharts-polar-point')
-        .attr('cx', (d, i) => rScale(Math.max(d.y ?? 0, 0)) * Math.cos(i * angleStep - Math.PI / 2 + placementOffset))
-        .attr('cy', (d, i) => rScale(Math.max(d.y ?? 0, 0)) * Math.sin(i * angleStep - Math.PI / 2 + placementOffset))
+        .attr('cx', (d, i) => rScale(Math.max(d.y ?? 0, lowest)) * Math.cos(i * angleStep - Math.PI / 2 + placementOffset))
+        .attr('cy', (d, i) => rScale(Math.max(d.y ?? 0, lowest)) * Math.sin(i * angleStep - Math.PI / 2 + placementOffset))
         .attr('fill', this.config.marker?.fillColor || color)
         .attr('stroke', this.config.marker?.lineColor || this.autoBorderColor())
         .attr('stroke-width', this.config.marker?.lineWidth ?? 1)
@@ -243,7 +261,7 @@ export class PolarChart extends BaseSeries {
         points.attr('r', markerRadius);
       }
 
-      this.renderPolarDataLabels(g, data, rScale, angleStep, placementOffset);
+      this.renderPolarDataLabels(g, data, rScale, angleStep, placementOffset, lowest);
 
       if (this.config.enableMouseTracking !== false) {
         const hoverRadius = this.config.marker?.states?.hover?.radius ?? markerRadius + 3;
@@ -255,8 +273,8 @@ export class PolarChart extends BaseSeries {
             target.style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.3))');
 
             const i = data.indexOf(d);
-            const px = rScale(Math.max(d.y ?? 0, 0)) * Math.cos(i * angleStep - Math.PI / 2 + placementOffset);
-            const py = rScale(Math.max(d.y ?? 0, 0)) * Math.sin(i * angleStep - Math.PI / 2 + placementOffset);
+            const px = rScale(Math.max(d.y ?? 0, lowest)) * Math.cos(i * angleStep - Math.PI / 2 + placementOffset);
+            const py = rScale(Math.max(d.y ?? 0, lowest)) * Math.sin(i * angleStep - Math.PI / 2 + placementOffset);
             this.context.events.emit('point:mouseover', {
               point: d, index: i, series: this, event,
               plotX: cx + px, plotY: cy + py,
@@ -284,13 +302,14 @@ export class PolarChart extends BaseSeries {
     const animate = this.context.animate;
     const data = this.data;
     const color = this.getColor();
-    const paneCfg = (this.context as any).pane || (this.config as any).pane;
+    const paneCfg = resolvePane(this.context.pane, (this.config as any).pane);
     const radius = computePolarRadius(plotArea.width, plotArea.height, paneCfg);
     const cx = plotArea.width / 2;
     const cy = plotArea.height / 2;
 
-    const { spokes, ticks, gridMax } = this.sharedScale();
-    const rScale = scaleLinear().domain([0, gridMax]).range([0, radius]).clamp(true);
+    const { spokes, ticks, gridMin, gridMax } = this.sharedScale();
+    const rScale = scaleLinear().domain([gridMin, gridMax]).range([0, radius]).clamp(true);
+    const lowest = Math.min(gridMin, 0);
     const angleStep = (2 * Math.PI) / spokes;
     const pointPlacement = this.config.pointPlacement;
     const placementOffset = pointPlacement === 'on' ? 0
@@ -319,16 +338,18 @@ export class PolarChart extends BaseSeries {
       .attr('stroke-width', this.config.borderWidth ?? 0)
       .style('cursor', this.config.cursor || 'pointer');
 
-    const stackOffsets = this.context.stackOffsets;
+    const stackBase = this.stackBases();
+    const barRadii = (d: PointOptions, i: number): [number, number] => {
+      const base = stacking ? stackBase[i] ?? 0 : 0;
+      return [rScale(base), rScale(base + Math.max(d.y ?? 0, 0))];
+    };
 
     if (animate) {
       bars.each(function(d: PointOptions, i: number) {
         const el = select(this);
         const startA = i * angleStep - Math.PI / 2 + placementOffset + padding;
         const endA = (i + 1) * angleStep - Math.PI / 2 + placementOffset - padding;
-        const baseR = (stacking && stackOffsets) ? rScale(Math.max(stackOffsets.get(i) ?? 0, 0)) : 0;
-        const clampedY = Math.max(d.y ?? 0, 0);
-        const targetR = Math.max(baseR, baseR + rScale(clampedY));
+        const [baseR, targetR] = barRadii(d, i);
 
         el.attr('d', arcGen({ innerRadius: baseR, outerRadius: baseR, startAngle: startA + Math.PI / 2, endAngle: endA + Math.PI / 2 } as any) || '')
           .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY).delay(i * ENTRY_STAGGER_PER_ITEM)
@@ -340,22 +361,12 @@ export class PolarChart extends BaseSeries {
               endAngle: endA + Math.PI / 2,
             } as any) || '';
           });
-
-        if (stacking && stackOffsets) {
-          stackOffsets.set(i, (stackOffsets.get(i) ?? 0) + clampedY);
-        }
       });
     } else {
       bars.attr('d', (d: PointOptions, i: number) => {
         const startA = i * angleStep - Math.PI / 2 + placementOffset + padding;
         const endA = (i + 1) * angleStep - Math.PI / 2 + placementOffset - padding;
-        const baseR = (stacking && stackOffsets) ? rScale(Math.max(stackOffsets.get(i) ?? 0, 0)) : 0;
-        const clampedY = Math.max(d.y ?? 0, 0);
-        const targetR = Math.max(baseR, baseR + rScale(clampedY));
-
-        if (stacking && stackOffsets) {
-          stackOffsets.set(i, (stackOffsets.get(i) ?? 0) + clampedY);
-        }
+        const [baseR, targetR] = barRadii(d, i);
 
         return arcGen({
           innerRadius: baseR,
@@ -377,7 +388,7 @@ export class PolarChart extends BaseSeries {
 
           const i = data.indexOf(d);
           const midAngle = i * angleStep + angleStep / 2 - Math.PI / 2 + placementOffset;
-          const r = rScale(Math.max(d.y ?? 0, 0)) / 2;
+          const r = rScale(Math.max(d.y ?? 0, lowest)) / 2;
           this.context.events.emit('point:mouseover', {
             point: d, index: i, series: this, event,
             plotX: cx + r * Math.cos(midAngle), plotY: cy + r * Math.sin(midAngle),
@@ -400,7 +411,7 @@ export class PolarChart extends BaseSeries {
     }
   }
 
-  private renderPolarDataLabels(g: any, data: PointOptions[], rScale: any, angleStep: number, placementOffset: number): void {
+  private renderPolarDataLabels(g: any, data: PointOptions[], rScale: any, angleStep: number, placementOffset: number, lowest: number): void {
     const dlCfg: any = this.config.dataLabels || {};
     if (dlCfg.enabled !== true) return;
     const fontSize = (dlCfg.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
@@ -427,7 +438,7 @@ export class PolarChart extends BaseSeries {
 
     for (const { d, i } of toRender) {
       const angle = i * angleStep - Math.PI / 2 + placementOffset;
-      const r = rScale(Math.max(d.y ?? 0, 0));
+      const r = rScale(Math.max(d.y ?? 0, lowest));
       const markerX = r * Math.cos(angle);
       const markerY = r * Math.sin(angle);
       const hcDeg = ((angle + Math.PI / 2) * 180 / Math.PI + 360) % 360;
