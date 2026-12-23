@@ -180,7 +180,7 @@ export class Chart {
      * (and the resulting empty gap beside the labels) a generic-font metric needs.
      */
     if (typeof getComputedStyle !== 'undefined') {
-      setMeasureFontFamily(getComputedStyle(this.container).fontFamily);
+      setMeasureFontFamily(getComputedStyle(this.container).fontFamily, this.container);
     }
 
     this.originalUserOptions = adoptUserOptions(options);

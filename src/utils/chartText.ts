@@ -116,8 +116,35 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
  * an inaccurate metric otherwise forces a wide safety margin that wastes space.
  */
 let _measureFontFamily = 'sans-serif';
-export function setMeasureFontFamily(family: string | undefined): void {
+let _measureHost: Element | null = null;
+const _resolvedFamilies = new Map<string, string>();
+export function setMeasureFontFamily(family: string | undefined, host?: Element): void {
   if (family && family.trim()) _measureFontFamily = family.trim();
+  _measureHost = host ?? null;
+  _resolvedFamilies.clear();
+}
+
+/**
+ * A canvas cannot read `var(--font)` or `inherit`: it ignores the assignment and
+ * keeps measuring with the previous font. Such families are resolved by the
+ * browser on a hidden element inside the chart's container.
+ */
+function resolveMeasureFamily(family: string): string {
+  if (!/var\(|^\s*(inherit|initial|unset|revert|revert-layer)\s*$/i.test(family)) return family;
+  const cached = _resolvedFamilies.get(family);
+  if (cached) return cached;
+  if (typeof document === 'undefined' || typeof getComputedStyle === 'undefined') return _measureFontFamily;
+  const host = _measureHost?.isConnected ? _measureHost : document.body;
+  if (!host) return _measureFontFamily;
+  const probe = document.createElement('span');
+  probe.style.display = 'none';
+  probe.style.fontFamily = family;
+  host.appendChild(probe);
+  const computed = getComputedStyle(probe).fontFamily;
+  probe.remove();
+  const resolved = computed && !computed.includes('var(') ? computed : _measureFontFamily;
+  _resolvedFamilies.set(family, resolved);
+  return resolved;
 }
 
 /** Font of axis labels without one of their own: the axis sets it on their group, whatever the page uses. */
@@ -130,7 +157,7 @@ export const AXIS_FONT_FAMILY = 'sans-serif';
 export function measureTextWidth(text: string, fontPx: number, fontWeight: string = 'normal', fontFamily?: string): number {
   const ctx = getMeasureCtx();
   if (!ctx) return text.length * fontPx * 0.62;
-  ctx.font = `${fontWeight} ${fontPx}px ${fontFamily || _measureFontFamily}`;
+  ctx.font = `${fontWeight} ${fontPx}px ${fontFamily ? resolveMeasureFamily(fontFamily) : _measureFontFamily}`;
   return ctx.measureText(text).width;
 }
 
