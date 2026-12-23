@@ -482,7 +482,14 @@ export class OptionsParser {
     if (!series.dataSorting?.enabled && OptionsParser.isCompletePoint(point, series)) return point;
     const last = points[points.length - 1]?.x;
     const pointStart = typeof last === 'number' ? last + (series.pointInterval ?? 1) : (series.pointStart ?? 0) + points.length * (series.pointInterval ?? 1);
-    return this.normalizeDataPoint(point as PointOptions, 0, { ...series, pointStart });
+    const next = this.normalizeDataPoint(point as PointOptions, 0, { ...series, pointStart });
+    if (typeof last === 'number' && OptionsParser.isLineGap(next, series)) {
+      const previous = points[points.length - 2]?.x;
+      const interval = series.pointInterval ?? 1;
+      const byIndex = typeof previous === 'number' ? last - previous === interval : last === (series.pointStart ?? 0);
+      if (!byIndex) next.x = last;
+    }
+    return next;
   }
 
   /** `points` in the order `dataSorting` asks for. */
@@ -588,15 +595,36 @@ export class OptionsParser {
   /**
    * In a series laid out by its own x values (dates, measurements), an invented
    * index x would land near zero and squash the axis (a datetime axis would
-   * stretch back to 1970), so those placeholder points are dropped. Series
-   * positioned by index keep them as gaps, where the index x is right.
+   * stretch back to 1970). There, an empty entry between points of a line or
+   * area takes the x of the point before it, so it breaks the line without
+   * widening the axis; other placeholder points are dropped. Series positioned
+   * by index keep them as gaps, where the index x is right.
    */
   private static dropPlaceholderPoints(points: PointOptions[], series: SeriesOptions): PointOptions[] {
     const start = series.pointStart ?? 0;
     const interval = series.pointInterval ?? 1;
     const explicitX = points.some((p, i) =>
       !OptionsParser.placeholderX.has(p) && typeof p.x === 'number' && p.x !== start + i * interval);
-    return explicitX ? points.filter(p => !OptionsParser.placeholderX.has(p)) : points;
+    if (!explicitX) return points;
+    const kept: PointOptions[] = [];
+    for (const p of points) {
+      if (OptionsParser.placeholderX.has(p)) {
+        const before = kept[kept.length - 1];
+        if (!before || !OptionsParser.isLineGap(p, series)) continue;
+        p.x = before.x;
+      }
+      kept.push(p);
+    }
+    return kept;
+  }
+
+  /** Series that join their points with a line, where an empty entry means "break it here". */
+  private static readonly JOINED_TYPES = new Set(['line', 'spline', 'area', 'areaspline', 'arearange', 'areasplinerange']);
+
+  private static isLineGap(point: PointOptions, series: SeriesOptions): boolean {
+    return OptionsParser.placeholderX.has(point)
+      && OptionsParser.JOINED_TYPES.has(series.type as string)
+      && OptionsParser.VALUE_KEYS.every(key => (point as any)[key] == null);
   }
 
   private static isPlottable(v: unknown): v is number {
