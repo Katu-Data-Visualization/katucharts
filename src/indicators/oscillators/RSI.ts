@@ -14,9 +14,10 @@ export class RSIIndicator extends Indicator {
     const period = params.period ?? 14;
     const values: PointOptions[] = new Array(data.length);
 
-    for (let i = 0; i < period; i++) {
+    for (let i = 0; i < Math.min(period, data.length); i++) {
       values[i] = { x: data[i].x, y: null };
     }
+    if (data.length <= period) return { values };
 
     let avgGain = 0;
     let avgLoss = 0;

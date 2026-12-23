@@ -11,6 +11,7 @@ import type { SVGRenderer } from '../core/SVGRenderer';
 import type { InternalConfig, KatuChartsOptions, ExportingOptions } from '../types/options';
 import type { BaseSeries } from '../series/BaseSeries';
 import { ExportModule } from './Export';
+import { collapseIndicatorSeries } from '../indicators/expandIndicators';
 
 export interface ExporterHost {
   getRenderer(): SVGRenderer;
@@ -310,7 +311,7 @@ export class ChartExporter {
       xAxis: o.xAxis,
       yAxis: o.yAxis,
       colorAxis: o.colorAxis,
-      series: o.series,
+      series: collapseIndicatorSeries(o.series),
       tooltip: o.tooltip,
       legend: o.legend,
       plotOptions: o.plotOptions,

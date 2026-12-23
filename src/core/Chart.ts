@@ -10,6 +10,7 @@ import { OptionsParser } from './OptionsParser';
 import { SVGRenderer } from './SVGRenderer';
 import { EventBus } from './EventBus';
 import { StateManager } from './StateManager';
+import { refreshIndicatorSeries } from '../indicators/expandIndicators';
 import { ChartRegistry } from './Registry';
 import { LayoutEngine, type LayoutResult } from '../layout/LayoutEngine';
 import { createAxis, type AxisInstance } from '../axis/Axis';
@@ -239,6 +240,13 @@ export class Chart {
     }
 
     this.interactions.setup();
+
+    /** Indicators follow the series they are linked to; nothing changes once they are up to date, so this never loops. */
+    this.events.on('series:dataChanged', () => {
+      if (refreshIndicatorSeries(this.seriesInstances)) {
+        this.animatedRedraw(this.options.chart?.animation === false ? 0 : 300);
+      }
+    });
 
     this.stock = new StockController({
       getOptions: () => this.options,
@@ -845,6 +853,7 @@ export class Chart {
   }
 
   private updateAxesDomains(): void {
+    refreshIndicatorSeries(this.seriesInstances);
     this.axes.updateAxesDomains();
   }
 
@@ -1289,7 +1298,7 @@ export class Chart {
     if (options.chart?.type && Array.isArray(merged.series)) {
       merged.series.forEach((s, i) => {
         const updatedType = Array.isArray(options.series) ? (options.series[i] as { type?: string })?.type : undefined;
-        if ((this.options.series[i] as { _typeFromChart?: boolean })?._typeFromChart && !updatedType) {
+        if ((external.series?.[i] as { _typeFromChart?: boolean })?._typeFromChart && !updatedType) {
           delete (s as { type?: string }).type;
         }
       });
