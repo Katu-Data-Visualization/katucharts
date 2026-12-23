@@ -139,7 +139,7 @@ export class FlagsChart extends BaseSeries {
     if (closestPoint) {
       const high = (closestPoint as any).high ?? closestPoint.y;
       if (high !== undefined && high !== null) {
-        return yAxis.getPixelForValue(high);
+        return (targetSeries.yAxis ?? yAxis).getPixelForValue(high);
       }
     }
 

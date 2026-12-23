@@ -5,6 +5,7 @@
 
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
+import { pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -12,7 +13,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
-import { arrayMin, arrayMax } from '../../utils/math';
+import { arrayMin, arrayMax, correctFloat } from '../../utils/math';
 
 interface RenkoBrick {
   index: number;
@@ -57,34 +58,38 @@ export class RenkoChart extends BaseSeries {
     }
     const MAX_BRICKS = 100000;
 
-    let lastPrice = Math.floor(closes[0] / brickSize) * brickSize;
+    /**
+     * Brick edges are whole multiples of brickSize, so they are counted as
+     * integers: accumulating a fractional size drifts and loses bricks. The
+     * tolerance absorbs prices such as 0.3 / 0.1 = 2.9999999999999996.
+     */
+    const EPSILON = 1e-9;
+    let lastEdge = Math.floor(closes[0] / brickSize + EPSILON);
     let brickIndex = 0;
 
     for (let i = 1; i < closes.length && this.bricks.length < MAX_BRICKS; i++) {
-      const price = closes[i];
-      const diff = price - lastPrice;
-      const numBricks = Math.min(MAX_BRICKS, Math.floor(Math.abs(diff) / brickSize));
+      const diff = closes[i] / brickSize - lastEdge;
+      const numBricks = Math.min(MAX_BRICKS, Math.floor(Math.abs(diff) + EPSILON));
 
       if (numBricks >= 1) {
         const direction: 'up' | 'down' = diff > 0 ? 'up' : 'down';
+        const step = direction === 'up' ? 1 : -1;
         for (let b = 0; b < numBricks && this.bricks.length < MAX_BRICKS; b++) {
-          const bottom = direction === 'up'
-            ? lastPrice + b * brickSize
-            : lastPrice - (b + 1) * brickSize;
+          const bottomEdge = direction === 'up' ? lastEdge : lastEdge - 1;
           this.bricks.push({
             index: brickIndex++,
             direction,
-            bottom,
-            top: bottom + brickSize,
+            bottom: correctFloat(bottomEdge * brickSize),
+            top: correctFloat((bottomEdge + 1) * brickSize),
           });
+          lastEdge += step;
         }
-        lastPrice += (direction === 'up' ? 1 : -1) * numBricks * brickSize;
       }
     }
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis } = this.context;
     const animate = this.context.animate;
     const bricks = this.bricks;
 
@@ -93,7 +98,7 @@ export class RenkoChart extends BaseSeries {
     const upColor = (this.config as any).upColor || '#2f7ed8';
     const downColor = (this.config as any).downColor || this.config.color || '#f45b5b';
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
-    const brickWidth = Math.max(1, plotArea.width / Math.max(1, bricks.length) * 0.8);
+    const brickWidth = Math.max(1, pointSlotWidth(this.context, bricks.map(b => ({ x: b.index })), 1) * 0.8);
     const groups: any[] = [];
 
     for (let i = 0; i < bricks.length; i++) {
@@ -156,6 +161,11 @@ export class RenkoChart extends BaseSeries {
     if (animate) {
       this.emitAfterAnimate(ENTRY_DURATION + bricks.length * ENTRY_STAGGER_PER_ITEM);
     }
+  }
+
+  /** Bricks sit one x unit apart, whatever the x of the prices. */
+  getPointRange(): number | undefined {
+    return 1;
   }
 
   getDataExtents() {

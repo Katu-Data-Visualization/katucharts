@@ -1,5 +1,6 @@
 import { BaseSeries, staggerDelay } from '../BaseSeries';
-import type { InternalSeriesConfig } from '../../types/options';
+import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -14,7 +15,7 @@ export class VolumeChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { xAxis, yAxis, inverted } = this.context;
     const animate = this.context.animate;
     const data = this.data;
 
@@ -24,7 +25,7 @@ export class VolumeChart extends BaseSeries {
     const maxPointWidth = this.config.maxPointWidth ?? Infinity;
     const computedWidth = Math.max(
       1,
-      Math.min(maxPointWidth, (plotArea.width / Math.max(1, data.length)) * (1 - totalPadding))
+      Math.min(maxPointWidth, pointSlotWidth(this.context, data, this.config.pointRange) * (1 - totalPadding))
     );
     const barWidth = this.config.pointWidth ?? computedWidth;
 
@@ -48,10 +49,12 @@ export class VolumeChart extends BaseSeries {
       const cx = xAxis.getPixelForValue(d.x ?? i);
       const yTop = yAxis.getPixelForValue(volume);
       const yBottom = yAxis.getPixelForValue(0);
-      const barHeight = Math.max(0, yBottom - yTop);
+      const barStart = Math.min(yTop, yBottom);
+      const barHeight = Math.abs(yBottom - yTop);
 
       const rect = this.group.append('rect')
         .attr('class', 'katucharts-volume-bar')
+        .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .attr('x', cx - barWidth / 2)
         .attr('width', barWidth)
         .attr('fill', color)
@@ -64,10 +67,10 @@ export class VolumeChart extends BaseSeries {
           .transition()
           .duration(ENTRY_DURATION).ease(EASE_ENTRY)
           .delay(staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
-          .attr('y', yTop)
+          .attr('y', barStart)
           .attr('height', barHeight);
       } else {
-        rect.attr('y', yTop).attr('height', barHeight);
+        rect.attr('y', barStart).attr('height', barHeight);
       }
 
       bars.push(rect);
@@ -86,7 +89,7 @@ export class VolumeChart extends BaseSeries {
 
             this.context.events.emit('point:mouseover', {
               point: d, index: i, series: this, event,
-              plotX: cx, plotY: yTop,
+              plotX: inverted ? yTop : cx, plotY: inverted ? cx : yTop,
             });
             d.events?.mouseOver?.call(d, event);
           })
@@ -112,11 +115,17 @@ export class VolumeChart extends BaseSeries {
       this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
     }
 
-    this.renderDataLabels(
-      data,
-      (d, i) => xAxis.getPixelForValue(d.x ?? i),
-      (d, _i) => yAxis.getPixelForValue(d.y ?? 0)
-    );
+    const along = (d: PointOptions, i: number): number => xAxis.getPixelForValue(d.x ?? i);
+    const across = (d: PointOptions): number => yAxis.getPixelForValue(d.y ?? 0);
+    if (inverted) {
+      this.renderDataLabels(data, across, along, (d) => ({ x: across(d) + 6, anchor: 'start' }), 0);
+    } else {
+      this.renderDataLabels(data, along, across);
+    }
+  }
+
+  getPointRange(): number | undefined {
+    return this.config.pointRange || closestPointRange(this.data);
   }
 
   /**

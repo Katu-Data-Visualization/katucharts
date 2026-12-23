@@ -14,8 +14,9 @@ export class HollowCandlestickChart extends CandlestickChart {
     if (ctx.index > 0) {
       for (let i = ctx.index - 1; i >= 0; i--) {
         const prevData = ctx.data[i];
-        if (!(prevData.y === null && prevData.open === undefined)) {
-          prevClose = prevData.close ?? prevData.y ?? 0;
+        const close = prevData.close ?? prevData.y;
+        if (close != null) {
+          prevClose = close;
           break;
         }
       }

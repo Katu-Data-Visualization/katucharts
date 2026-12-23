@@ -48,16 +48,8 @@ export class BaselineChart extends BaseSeries {
     const clipTopId = `katucharts-baseline-top-${this.config.index}-${++baselineIdCounter}`;
     const clipBottomId = `katucharts-baseline-bottom-${this.config.index}-${baselineIdCounter}`;
 
-    const svg = this.group.select(function () {
-      return (this as unknown as SVGElement).ownerSVGElement;
-    }) as any;
-
-    if (svg.empty()) return;
-
-    let defs = svg.select('defs');
-    if (defs.empty()) defs = svg.append('defs');
-
-    defs.append('clipPath')
+    /** The clips live in the series group, so a redraw or removal takes them along. */
+    this.group.append('clipPath')
       .attr('id', clipTopId)
       .append('rect')
       .attr('x', 0)
@@ -65,7 +57,7 @@ export class BaselineChart extends BaseSeries {
       .attr('width', plotArea.width)
       .attr('height', Math.max(0, thresholdPx));
 
-    defs.append('clipPath')
+    this.group.append('clipPath')
       .attr('id', clipBottomId)
       .append('rect')
       .attr('x', 0)
@@ -177,7 +169,8 @@ export class BaselineChart extends BaseSeries {
       const x = d.x ?? 0;
       if (x < xMin) xMin = x;
       if (x > xMax) xMax = x;
-      const y = d.y ?? 0;
+      const y = d.y;
+      if (y === null || y === undefined) continue;
       if (y < yMin) yMin = y;
       if (y > yMax) yMax = y;
     }
