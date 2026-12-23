@@ -1,16 +1,22 @@
 import { scaleSequential, scaleLinear, scaleLog } from 'd3-scale';
 import { interpolateYlOrRd } from 'd3-scale-chromatic';
-import { select } from 'd3-selection';
 import { color as d3Color, rgb } from 'd3-color';
 import { interpolateRgb } from 'd3-interpolate';
 import 'd3-transition';
-import { BaseSeries } from '../BaseSeries';
+import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, ColorAxisOptions, BorderRadiusOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { arrayMax } from '../../utils/math';
-import { cellValue, colorAxisRange, colorAxisTicks, heatmapValues, isHeatmapColorAxisShown } from '../../utils/colorAxis';
-import { HOVER_DURATION, EASE_HOVER } from '../../core/animationConstants';
+import { arrayMax, arrayMin } from '../../utils/math';
+import { cellValue, colorAxisRange, colorAxisTicks, heatmapRow, heatmapValues, isHeatmapColorAxisShown } from '../../utils/colorAxis';
+import { ENTRY_DURATION, ENTRY_STAGGER_PER_ITEM, HOVER_DURATION, EASE_HOVER } from '../../core/animationConstants';
 import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, parseFontSizePx, readableTextColor } from '../../utils/chartText';
+
+interface CellBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 function resolveBorderRadius(val: number | BorderRadiusOptions | undefined): number {
   if (val === undefined) return 4;
@@ -25,7 +31,6 @@ export class HeatmapChart extends BaseSeries {
   }
 
   render(): void {
-    const { plotArea } = this.context;
     const animate = this.context.animate;
     const data = this.data;
 
@@ -41,17 +46,6 @@ export class HeatmapChart extends BaseSeries {
     const rowsize = (this.config as any).rowsize ?? 1;
     const pointPadding = this.config.pointPadding ?? 0;
 
-    const xCategories = this.getUniqueValues('x');
-    const yCategories = this.getUniqueValues('yCategory');
-
-    const useCategorical = xCategories.length > 0 && yCategories.length > 0;
-    const cellWidth = useCategorical
-      ? plotArea.width / xCategories.length
-      : plotArea.width / Math.max(1, Math.ceil((arrayMax(data.map(d => d.x ?? 0), -Infinity) + colsize) / colsize));
-    const cellHeight = useCategorical
-      ? plotArea.height / yCategories.length
-      : plotArea.height / Math.max(1, Math.ceil((arrayMax(data.map(d => d.y ?? 0), -Infinity) + rowsize) / rowsize));
-
     const getCellColor = (d: any): string => {
       if (d.color) return d.color;
       const val = cellValue(d);
@@ -59,97 +53,89 @@ export class HeatmapChart extends BaseSeries {
       return colorScale(val);
     };
 
-    const getCellX = (d: any): number => {
-      if (useCategorical) {
-        const xIdx = typeof d.x === 'number' ? d.x : 0;
-        return xIdx * cellWidth;
-      }
-      return ((d.x ?? 0) / colsize) * cellWidth;
-    };
-
-    const getCellY = (d: any): number => {
-      if (useCategorical) {
-        const yIdx = typeof (d as any).yCategory === 'number'
-          ? (d as any).yCategory
-          : (typeof d.y === 'number' ? d.y : 0);
-        return yIdx * cellHeight;
-      }
-      return ((d.y ?? 0) / rowsize) * cellHeight;
-    };
-
-    const padX = pointPadding * cellWidth;
-    const padY = pointPadding * cellHeight;
-    const effectiveCellW = cellWidth * colsize - (this.config.borderWidth ?? 1);
-    const effectiveCellH = cellHeight * rowsize - (this.config.borderWidth ?? 1);
-
-    const cellW = Math.max(1, (useCategorical ? cellWidth - 1 : effectiveCellW) - padX * 2);
-    const cellH = Math.max(1, (useCategorical ? cellHeight - 1 : effectiveCellH) - padY * 2);
+    const borderWidth = this.config.borderWidth ?? 1;
+    const isCategorical = typeof (this.context.xAxis as any).getBandwidth === 'function'
+      && typeof (this.context.yAxis as any).getBandwidth === 'function';
+    const gap = isCategorical ? 1 : borderWidth;
+    const slots = new Map<any, CellBox>();
+    for (const d of data) slots.set(d, this.cellSlot(d, colsize, rowsize));
+    const slotOf = (d: any): CellBox => slots.get(d)!;
+    const padX = (d: any): number => pointPadding * slotOf(d).width;
+    const padY = (d: any): number => pointPadding * slotOf(d).height;
+    const placeCell = (cell: any): any => cell
+      .attr('x', (d: any) => slotOf(d).x + padX(d))
+      .attr('y', (d: any) => slotOf(d).y + padY(d))
+      .attr('width', (d: any) => Math.max(1, slotOf(d).width - gap - padX(d) * 2))
+      .attr('height', (d: any) => Math.max(1, slotOf(d).height - gap - padY(d) * 2))
+      .attr('rx', resolveBorderRadius(this.config.borderRadius));
 
     if (useInterpolation) {
-      this.renderInterpolated(data, plotArea, colorScale, nullColor, getCellX, getCellY, cellWidth, cellHeight, getCellColor);
-      this.renderHeatmapLabels(data, getCellX, getCellY, cellWidth, cellHeight, getCellColor);
+      this.renderInterpolated(data, colorScale, nullColor, slotOf);
+      this.renderHeatmapLabels(data, slotOf, getCellColor);
       this.renderColorAxis(colorScale, minVal, maxVal);
       return;
     }
 
-    const cells = this.group.selectAll('.katucharts-heatmap-cell')
+    const cellsGroup = this.group.append('g').attr('class', 'katucharts-heatmap-cells');
+    const cells = placeCell(cellsGroup.selectAll('.katucharts-heatmap-cell')
       .data(data)
       .join('rect')
-      .attr('class', 'katucharts-heatmap-cell')
-      .attr('x', (d: any) => getCellX(d) + padX)
-      .attr('y', (d: any) => getCellY(d) + padY)
-      .attr('width', cellW)
-      .attr('height', cellH)
+      .attr('class', 'katucharts-heatmap-cell'))
       .attr('stroke', this.config.borderColor || this.autoBorderColor())
-      .attr('stroke-width', this.config.borderWidth ?? 1)
-      .attr('rx', resolveBorderRadius(this.config.borderRadius))
+      .attr('stroke-width', borderWidth)
       .style('cursor', this.config.cursor || 'pointer');
 
     if (animate) {
       cells.attr('fill', '#fff')
-        .transition().duration(600).delay((_: any, i: number) => i * 8)
+        .transition().duration(ENTRY_DURATION)
+        .delay((_: any, i: number) => staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
         .attr('fill', (d: any) => getCellColor(d));
     } else {
       cells.attr('fill', (d: any) => getCellColor(d));
     }
 
     if (this.config.enableMouseTracking !== false) {
+      /**
+       * The hovered cell is redrawn above the others so the rest can be dimmed as
+       * one group; a transition per cell makes hovering a large heatmap stutter.
+       */
+      const hoverGroup = this.group.append('g')
+        .attr('class', 'katucharts-heatmap-hover')
+        .style('pointer-events', 'none');
+      const dimCells = (opacity: number): void => {
+        cellsGroup.interrupt('highlight')
+          .transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER)
+          .attr('opacity', opacity);
+      };
+
       cells
         .on('mouseover', (event: MouseEvent, d: any) => {
-          const target = select(event.currentTarget as SVGRectElement);
           const fill = getCellColor(d);
           const brighter = d3Color(fill)?.brighter(0.4)?.toString() || fill;
-          target.interrupt('hover')
+          hoverGroup.selectAll('*').remove();
+          placeCell(hoverGroup.append('rect').datum(d))
+            .attr('fill', fill)
+            .attr('stroke', this.config.borderColor || this.autoBorderColor())
+            .attr('stroke-width', borderWidth)
+            .style('filter', 'drop-shadow(0 1px 3px rgba(0,0,0,0.3))')
             .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('fill', brighter)
             .attr('stroke', '#333').attr('stroke-width', 2);
-          target.style('filter', 'drop-shadow(0 1px 3px rgba(0,0,0,0.3))');
-          cells.interrupt('highlight');
-          cells.attr('opacity', 1);
-          cells.filter((o: any) => o !== d)
-            .transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('opacity', inactiveOpacity);
+          dimCells(inactiveOpacity);
 
           const i = data.indexOf(d);
           const val = cellValue(d);
+          const slot = slotOf(d);
           this.context.events.emit('point:mouseover', {
             point: { ...d, value: val }, index: i, series: this, event,
-            plotX: getCellX(d) + cellWidth / 2,
-            plotY: getCellY(d) + cellHeight / 2,
+            plotX: slot.x + slot.width / 2,
+            plotY: slot.y + slot.height / 2,
           });
           d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent, d: any) => {
-          const target = select(event.currentTarget as SVGRectElement);
-          target.interrupt('hover')
-            .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('fill', getCellColor(d))
-            .attr('stroke', this.config.borderColor || this.autoBorderColor())
-            .attr('stroke-width', this.config.borderWidth ?? 1);
-          target.style('filter', '');
-          cells.interrupt('highlight');
-          cells.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('opacity', 1);
+          hoverGroup.selectAll('*').remove();
+          dimCells(1);
 
           const i = data.indexOf(d);
           this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
@@ -160,41 +146,61 @@ export class HeatmapChart extends BaseSeries {
         });
     }
 
-    this.renderHeatmapLabels(data, getCellX, getCellY, cellWidth, cellHeight, getCellColor);
+    this.renderHeatmapLabels(data, slotOf, getCellColor);
     this.renderColorAxis(colorScale, minVal, maxVal);
   }
 
+  /** Plot rectangle of a cell: centred on its x and row, `colsize` by `rowsize` axis units large. */
+  private cellSlot(d: any, colsize: number, rowsize: number): CellBox {
+    const { xAxis, yAxis, inverted } = this.context;
+    const along = (axis: any, value: number | string, size: number): [number, number] => {
+      if (typeof axis.getBandwidth === 'function') {
+        const length = axis.getBandwidth() * size;
+        return [axis.getPixelForValue(value) - length / 2, length];
+      }
+      const v = Number(value) || 0;
+      const a = axis.getPixelForValue(v - size / 2);
+      const b = axis.getPixelForValue(v + size / 2);
+      return [Math.min(a, b), Math.abs(b - a)];
+    };
+    const col = along(xAxis, d.x ?? 0, colsize);
+    const row = along(yAxis, heatmapRow(d), rowsize);
+    const [[x, width], [y, height]] = inverted ? [row, col] : [col, row];
+    return { x, y, width, height };
+  }
+
   private renderInterpolated(
-    data: any[], plotArea: { width: number; height: number },
+    data: any[],
     colorScale: (v: number) => string, nullColor: string,
-    getCellX: (d: any) => number, getCellY: (d: any) => number,
-    cellWidth: number, cellHeight: number,
-    getCellColor: (d: any) => string
+    slotOf: (d: any) => CellBox
   ): void {
-    const xSet = new Set<number>();
-    const ySet = new Set<number>();
-    for (const d of data) {
-      xSet.add(d.x ?? 0);
-      ySet.add((d as any).yCategory ?? d.y ?? 0);
-    }
-    const xs = Array.from(xSet).sort((a, b) => a - b);
-    const ys = Array.from(ySet).sort((a, b) => a - b);
+    const centerX = (d: any): number => Math.round(slotOf(d).x + slotOf(d).width / 2);
+    const centerY = (d: any): number => Math.round(slotOf(d).y + slotOf(d).height / 2);
+    const xs = Array.from(new Set(data.map(centerX))).sort((a, b) => a - b);
+    const ys = Array.from(new Set(data.map(centerY))).sort((a, b) => a - b);
     const cols = xs.length;
     const rows = ys.length;
     if (cols === 0 || rows === 0) return;
 
+    const colOf = new Map(xs.map((x, i) => [x, i]));
+    const rowOf = new Map(ys.map((y, i) => [y, i]));
     const grid = new Map<string, number>();
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (const d of data) {
+      const { x, y, width, height } = slotOf(d);
+      left = Math.min(left, x);
+      right = Math.max(right, x + width);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + height);
       const val = cellValue(d);
-      const xIdx = xs.indexOf(d.x ?? 0);
-      const yIdx = ys.indexOf((d as any).yCategory ?? d.y ?? 0);
       if (val !== null && val !== undefined) {
-        grid.set(`${xIdx},${yIdx}`, val);
+        grid.set(`${colOf.get(centerX(d))},${rowOf.get(centerY(d))}`, val);
       }
     }
 
-    const w = Math.round(plotArea.width);
-    const h = Math.round(plotArea.height);
+    const w = Math.round(right - left);
+    const h = Math.round(bottom - top);
+    if (!(w > 0 && h > 0)) return;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
@@ -252,8 +258,10 @@ export class HeatmapChart extends BaseSeries {
 
     this.group.append('image')
       .attr('class', 'katucharts-heatmap-interpolated')
-      .attr('width', plotArea.width)
-      .attr('height', plotArea.height)
+      .attr('x', left)
+      .attr('y', top)
+      .attr('width', right - left)
+      .attr('height', bottom - top)
       .attr('href', dataUrl)
       .style('image-rendering', 'auto');
   }
@@ -466,11 +474,11 @@ export class HeatmapChart extends BaseSeries {
     }
   }
 
-  private renderHeatmapLabels(data: any[], getCellX: (d: any) => number, getCellY: (d: any) => number, cellWidth: number, cellHeight: number, getCellColor: (d: any) => string): void {
+  private renderHeatmapLabels(data: any[], slotOf: (d: any) => CellBox, getCellColor: (d: any) => string): void {
     const dlCfg = this.config.dataLabels;
     if (!dlCfg?.enabled) return;
     const minCellHeight = (dlCfg as any).minCellHeight ?? 20;
-    if (cellHeight < minCellHeight) return;
+    if (data.length === 0 || slotOf(data[0]).height < minCellHeight) return;
 
     const fontSize = (dlCfg.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const fontColorOverride = dlCfg.color || (dlCfg.style?.color as string) || undefined;
@@ -479,8 +487,8 @@ export class HeatmapChart extends BaseSeries {
       .data(data)
       .join('text')
       .attr('class', 'katucharts-heatmap-label')
-      .attr('x', (d: any) => getCellX(d) + cellWidth / 2 + (dlCfg.x ?? 0))
-      .attr('y', (d: any) => getCellY(d) + cellHeight / 2 + (dlCfg.y ?? 0))
+      .attr('x', (d: any) => slotOf(d).x + slotOf(d).width / 2 + (dlCfg.x ?? 0))
+      .attr('y', (d: any) => slotOf(d).y + slotOf(d).height / 2 + (dlCfg.y ?? 0))
       .attr('text-anchor', 'middle')
       .attr('dominant-baseline', 'middle')
       .attr('font-size', fontSize)
@@ -509,16 +517,14 @@ export class HeatmapChart extends BaseSeries {
       });
   }
 
-  private getUniqueValues(key: string): any[] {
-    const set = new Set<any>();
-    for (const d of this.data) {
-      const val = (d as any)[key];
-      if (val !== undefined) set.add(val);
-    }
-    return Array.from(set).sort((a, b) => a - b);
-  }
-
+  /** Cells reach half a `colsize` / `rowsize` beyond their centres. */
   getDataExtents() {
-    return { xMin: 0, xMax: 0, yMin: 0, yMax: 0 };
+    const halfCol = ((this.config as any).colsize ?? 1) / 2;
+    const halfRow = ((this.config as any).rowsize ?? 1) / 2;
+    const xs = this.data.map(d => d.x);
+    const ys = this.data.map(d => heatmapRow(d) as number);
+    const xMin = arrayMin(xs), xMax = arrayMax(xs), yMin = arrayMin(ys), yMax = arrayMax(ys);
+    if ([xMin, xMax, yMin, yMax].some(v => Number.isNaN(v))) return { xMin: 0, xMax: 0, yMin: 0, yMax: 0 };
+    return { xMin: xMin - halfCol, xMax: xMax + halfCol, yMin: yMin - halfRow, yMax: yMax + halfRow };
   }
 }
