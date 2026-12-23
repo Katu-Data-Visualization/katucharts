@@ -319,7 +319,7 @@ export class LineChart extends BaseSeries {
       path
         .attr('stroke-dasharray', `${totalLength} ${totalLength}`)
         .attr('stroke-dashoffset', totalLength)
-        .transition().delay(defer).duration(duration).ease(EASE_ENTRY)
+        .transition('entry').delay(defer).duration(duration).ease(EASE_ENTRY)
         .attr('stroke-dashoffset', 0)
         .on('end', () => {
           path.attr('stroke-dasharray', origDash === 'none' ? null : origDash);

@@ -99,7 +99,7 @@ export class AreaChart extends BaseSeries {
       const duration = animOpts.duration ?? ENTRY_DURATION;
       this.areaPath
         .attr('fill-opacity', 0)
-        .transition().duration(duration).ease(EASE_ENTRY)
+        .transition('entry').duration(duration).ease(EASE_ENTRY)
         .attr('fill-opacity', targetFillOpacity);
 
       this.animateLineEntry(this.linePath);
@@ -179,12 +179,12 @@ export class AreaChart extends BaseSeries {
       const duration = animOpts.duration ?? ENTRY_DURATION;
       if (this.areaPath) {
         this.areaPath.attr('fill-opacity', 0)
-          .transition().duration(duration).ease(EASE_ENTRY)
+          .transition('entry').duration(duration).ease(EASE_ENTRY)
           .attr('fill-opacity', fillOpacity);
       }
       if (this.negAreaPath) {
         this.negAreaPath.attr('fill-opacity', 0)
-          .transition().duration(duration).ease(EASE_ENTRY)
+          .transition('entry').duration(duration).ease(EASE_ENTRY)
           .attr('fill-opacity', fillOpacity);
       }
       this.animateLineEntry(this.linePath);
@@ -411,7 +411,7 @@ export class AreaChart extends BaseSeries {
       path
         .attr('stroke-dasharray', `${totalLen} ${totalLen}`)
         .attr('stroke-dashoffset', totalLen)
-        .transition().delay(defer).duration(duration).ease(EASE_ENTRY)
+        .transition('entry').delay(defer).duration(duration).ease(EASE_ENTRY)
         .attr('stroke-dashoffset', 0)
         .on('end', () => path.attr('stroke-dasharray', origDash === 'none' ? null : origDash));
     }
