@@ -11,6 +11,7 @@ import type { SVGRenderer } from '../core/SVGRenderer';
 import type { InternalConfig, ExportingOptions } from '../types/options';
 import type { BaseSeries } from '../series/BaseSeries';
 import { CategoryAxis } from '../axis/Axis';
+import { NO_AXES_TYPES } from '../core/chartTypes';
 import { dateFormat, escapeHtml, getUseUTC, setUseUTC } from '../utils/format';
 import { ExportModule, type ExportPoint, type ExportSeries } from './Export';
 
@@ -37,6 +38,9 @@ const VALUE_KEYS: Record<string, string[]> = {
   networkgraph: FLOW_KEYS,
   flowmap: FLOW_KEYS,
 };
+
+/** Series whose points are placed by an x that means something even when it looks like an index. */
+const FREE_X_TYPES = new Set(['scatter', 'bubble', 'volcano', 'pcoa', 'manhattan']);
 
 const DEFAULT_CSV_DATE_FORMAT = '%Y-%m-%d %H:%M:%S';
 
@@ -317,13 +321,21 @@ export class ChartExporter {
     const xAxis = options.xAxis[config._xAxisIndex ?? 0];
     const yCategories = options.yAxis[config._yAxisIndex ?? 0]?.categories;
     const dateFormatStr = options.exporting.csv?.dateFormat ?? DEFAULT_CSV_DATE_FORMAT;
-    const valueKeys = VALUE_KEYS[config._internalType];
+    const onCategories = !!xAxis?.categories || series.xAxis instanceof CategoryAxis;
+    /** A name takes the first column, so the x it would push out gets a column of its own. */
+    const xNeedsColumn = !onCategories && !NO_AXES_TYPES.has(config._internalType)
+      && series.data.some((d, i) => d.name != null && d.x != null
+        && (d.x !== i || FREE_X_TYPES.has(config._internalType)));
+    const typeKeys = VALUE_KEYS[config._internalType];
+    const valueKeys = xNeedsColumn ? ['x', ...(typeKeys ?? ['y'])] : typeKeys;
 
     const categoryOf = (x: any): string | undefined => {
       if (typeof x !== 'number') return undefined;
       if (xAxis?.type === 'datetime') return dateFormat(dateFormatStr, x);
       const axis = series.xAxis;
-      const category = xAxis?.categories?.[x] ?? (axis instanceof CategoryAxis ? axis.getCategoryName(x) : undefined);
+      /** Points spread around their category stand at fractions of its index. */
+      const index = Math.round(x);
+      const category = xAxis?.categories?.[index] ?? (axis instanceof CategoryAxis ? axis.getCategoryName(index) : undefined);
       // Categories padded to the data are zero-width text; the index says more.
       return String(category ?? '').replace(/\u200b/g, '') || undefined;
     };
@@ -333,16 +345,16 @@ export class ChartExporter {
       valueKeys,
       data: series.data.map((d): ExportPoint => {
         const point: ExportPoint = { x: d.x, name: d.name, category: categoryOf(d.x) };
-        if (!valueKeys) {
+        if (!typeKeys) {
           point.y = d.y !== undefined ? d.y : d.value ?? d.weight;
           return point;
         }
-        for (const key of valueKeys) point[key] = d[key];
-        if (valueKeys === HEATMAP_KEYS) {
+        for (const key of typeKeys) point[key] = d[key];
+        if (typeKeys === HEATMAP_KEYS) {
           point.y = yCategories?.[d.y as number] ?? d.y;
           point.value = d.value ?? d.z;
         }
-        if (valueKeys === FLOW_KEYS) point.weight = d.weight ?? d.value ?? d.y;
+        if (typeKeys === FLOW_KEYS) point.weight = d.weight ?? d.value ?? d.y;
         return point;
       }),
     };

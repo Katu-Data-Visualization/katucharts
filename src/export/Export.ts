@@ -399,7 +399,7 @@ export class ExportModule {
         const { name } = d;
         const x = d.x ?? '';
         /** A gap that only breaks the line shares the x of the point before it and has nothing to list. */
-        if (i > 0 && d.x != null && d.x === s.data[i - 1].x && keys.every(k => d[k] == null)) continue;
+        if (i > 0 && d.x != null && d.x === s.data[i - 1].x && keys.every(k => k === 'x' || d[k] == null)) continue;
         let row = name != null
           ? nextFree(byName.get(name), () => true) ?? nextFree(byX.get(x), r => r.name == null && sameCategory(r, d))
           : nextFree(byX.get(x), r => r.name == null || sameCategory(r, d));
@@ -419,7 +419,7 @@ export class ExportModule {
         }
         row.filledBy = s;
         const { cells } = row;
-        keys.forEach((k, i) => { cells[column + i] = d[k] ?? null; });
+        keys.forEach((k, i) => { cells[column + i] = (k === 'x' ? d.category : undefined) ?? d[k] ?? null; });
       }
       column += keys.length;
     }
