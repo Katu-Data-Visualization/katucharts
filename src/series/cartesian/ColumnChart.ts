@@ -7,7 +7,7 @@
 import { select } from 'd3-selection';
 import 'd3-transition';
 import { interpolate } from 'd3-interpolate';
-import { BaseSeries, brightenColor, staggerDelay } from '../BaseSeries';
+import { BaseSeries, brightenColor, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
 import { correctFloat } from '../../utils/math';
 import { closestPointRange, pointSlotWidth } from './pointGeometry';
@@ -114,7 +114,7 @@ export class ColumnChart extends BaseSeries {
       this.renderStackedBars(bars, data, barWidth, barOffset, getStackedY, getStackedBase, color, minPointLength, crisp, !!animate, borderRadius);
       this.attachHoverEffects(bars, data);
       this.renderColumnDataLabels(data, barWidth, barOffset, baseline, getStackedY, getStackedBase);
-      if (animate) this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      if (animate) this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
       return;
     }
 
@@ -136,7 +136,7 @@ export class ColumnChart extends BaseSeries {
     this.renderColumnDataLabels(data, barWidth, barOffset, baseline, stacking ? getStackedY : undefined, stacking ? getStackedBase : undefined);
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

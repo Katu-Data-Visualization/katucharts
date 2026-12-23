@@ -7,7 +7,7 @@
 import { symbol as d3Symbol, symbolCircle, symbolSquare, symbolDiamond, symbolTriangle } from 'd3-shape';
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
@@ -68,7 +68,7 @@ export class VolcanoChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

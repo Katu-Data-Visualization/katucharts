@@ -4,7 +4,7 @@ import { interpolate } from 'd3-interpolate';
 import { color as d3Color, hsl } from 'd3-color';
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries } from '../BaseSeries';
+import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { buildTree, findSameNode } from './hierarchyData';
 import { DEFAULT_CHART_TEXT_SIZE, readableTextColor } from '../../utils/chartText';
@@ -207,7 +207,7 @@ export class SunburstChart extends BaseSeries {
         const endArc = { x0: d.x0, x1: d.x1, _y0: d._y0, _y1: d._y1 };
         const interp = interpolate(startArc, endArc);
         self.transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-          .delay(ENTRY_DELAY_BASE + i * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(i, ENTRY_DELAY_BASE, ENTRY_STAGGER_PER_ITEM, slices.size()))
           .attrTween('d', () => (t: number) => arcGen(interp(t))!);
       });
     } else {

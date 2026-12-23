@@ -3,7 +3,7 @@
  * exceeds the high or low of the previous N blocks, filtering noise.
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { pointSlotWidth } from '../cartesian/pointGeometry';
 import {
@@ -160,7 +160,7 @@ export class LineBreakChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + blocks.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(blocks.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

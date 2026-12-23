@@ -2,7 +2,7 @@ import { pie as d3Pie, arc as d3Arc } from 'd3-shape';
 import { interpolate } from 'd3-interpolate';
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries, staggerDelay, type SeriesContext } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread, type SeriesContext } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, DataLabelOptions, BorderRadiusOptions } from '../../types/options';
 import { resolveFillPaint } from '../../utils/gradient';
 import { arrayMax } from '../../utils/math';
@@ -359,7 +359,7 @@ export class PieChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + pieData.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(pieData.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

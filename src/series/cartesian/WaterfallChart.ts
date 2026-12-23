@@ -6,7 +6,7 @@
 
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries, brightenColor, resolveDashArray, staggerDelay } from '../BaseSeries';
+import { BaseSeries, brightenColor, resolveDashArray, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
 import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from './pointGeometry';
 import {
@@ -85,7 +85,7 @@ export class WaterfallChart extends BaseSeries {
     this.renderBarLabels(barWidth, barOffset);
 
     if (animate) {
-      this.emitAfterAnimate(entryDuration + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDuration + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
@@ -247,7 +247,7 @@ export class WaterfallChart extends BaseSeries {
     if (animate) {
       connectors.attr('opacity', 0)
         .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-        .delay((_: any, i: number) => ENTRY_DURATION + i * ENTRY_STAGGER_PER_ITEM)
+        .delay((_: any, i: number) => staggerDelay(i, ENTRY_DURATION, ENTRY_STAGGER_PER_ITEM, this.processed.length))
         .attr('opacity', 1);
     }
   }

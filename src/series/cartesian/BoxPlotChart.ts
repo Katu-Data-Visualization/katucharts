@@ -6,7 +6,7 @@
  */
 
 import 'd3-transition';
-import { BaseSeries, resolveDashArray, staggerDelay } from '../BaseSeries';
+import { BaseSeries, resolveDashArray, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
 import { resolveFillPaint } from '../../utils/gradient';
 import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from './pointGeometry';
@@ -174,7 +174,7 @@ export class BoxPlotChart extends BaseSeries {
     this.renderBoxLabels(data, boxWidth, boxOffset);
 
     if (animate) {
-      this.emitAfterAnimate(entryDur + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDur + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

@@ -8,7 +8,7 @@
 import { scaleSequential } from 'd3-scale';
 import 'd3-transition';
 import { select } from 'd3-selection';
-import { BaseSeries } from '../../BaseSeries';
+import { BaseSeries, staggerDelay } from '../../BaseSeries';
 import type { InternalSeriesConfig } from '../../../types/options';
 import { getColorInterpolator } from './CircosColorScales';
 import type { CircosColorScaleName } from './CircosTypes';
@@ -248,7 +248,7 @@ export class CircosSpiralChart extends BaseSeries {
         .attr('opacity', 0)
         .transition()
         .duration(duration).ease(EASE_ENTRY)
-        .delay((d: ResolvedSegment) => d.index * ENTRY_STAGGER_PER_ITEM)
+        .delay((d: ResolvedSegment) => staggerDelay(d.index, 0, ENTRY_STAGGER_PER_ITEM, paths.size()))
         .attr('opacity', 1);
     }
   }

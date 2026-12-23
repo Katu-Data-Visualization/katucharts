@@ -6,7 +6,7 @@
 import { area as d3Area, curveMonotoneY } from 'd3-shape';
 import { scaleLinear } from 'd3-scale';
 import 'd3-transition';
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
@@ -165,7 +165,7 @@ export class ViolinChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(entryDur + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDur + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
@@ -203,17 +203,17 @@ export class ViolinChart extends BaseSeries {
     if (animate) {
       const midY = yAxis.getPixelForValue(median);
       box.attr('y', midY).attr('height', 0)
-        .transition().duration(dur).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(dur).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('y', yAxis.getPixelForValue(q3))
         .attr('height', Math.abs(yAxis.getPixelForValue(q1) - yAxis.getPixelForValue(q3)));
 
       medLine.attr('y1', midY).attr('y2', midY)
-        .transition().duration(dur).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(dur).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('y1', yAxis.getPixelForValue(median))
         .attr('y2', yAxis.getPixelForValue(median));
 
       stem.attr('y1', midY).attr('y2', midY)
-        .transition().duration(dur).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(dur).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('y1', yAxis.getPixelForValue(whiskerLow))
         .attr('y2', yAxis.getPixelForValue(whiskerHigh));
     } else {

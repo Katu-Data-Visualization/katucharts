@@ -7,7 +7,7 @@
 import { scaleSqrt, scaleLinear } from 'd3-scale';
 import { select } from 'd3-selection';
 import 'd3-transition';
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import {
   ENTRY_DURATION,
@@ -68,7 +68,7 @@ export class BubbleChart extends BaseSeries {
     );
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

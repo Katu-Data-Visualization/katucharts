@@ -87,9 +87,17 @@ export { DASH_STYLE_MAP, resolveDashArray } from '../utils/dash';
 
 export const STAGGER_MAX_POINTS = 500;
 
+/** Longest wait between the first and the last point of an entry animation. */
+const STAGGER_MAX_SPREAD = 500;
+
 export function staggerDelay(index: number, base: number, perItem: number, totalItems: number): number {
   if (totalItems > STAGGER_MAX_POINTS) return base;
-  return base + index * perItem;
+  return base + index * Math.min(perItem, STAGGER_MAX_SPREAD / Math.max(totalItems - 1, 1));
+}
+
+/** Wait of the last point of an entry animation of `totalItems` points. */
+export function staggerSpread(totalItems: number, perItem: number): number {
+  return staggerDelay(Math.max(totalItems - 1, 0), 0, perItem, totalItems);
 }
 
 export function brightenColor(color: string, amount: number): string {
@@ -121,6 +129,7 @@ export abstract class BaseSeries {
   private _cachedExtents: { xMin: number; xMax: number; yMin: number; yMax: number } | null = null;
   private _onVisibilityChange?: AnimatedRedrawFn;
   private _host?: SeriesHost;
+  private _afterAnimateTimer?: ReturnType<typeof setTimeout>;
   /** Visibility chosen through `setVisible`, which outlives config rebuilds. */
   userVisible?: boolean;
 
@@ -397,6 +406,7 @@ export abstract class BaseSeries {
   }
 
   destroy(): void {
+    clearTimeout(this._afterAnimateTimer);
     this.group?.remove();
   }
 
@@ -700,7 +710,8 @@ export abstract class BaseSeries {
     const hasComplete = !!animOpts?.complete;
 
     if (hasAfterAnimate || hasComplete) {
-      setTimeout(() => {
+      clearTimeout(this._afterAnimateTimer);
+      this._afterAnimateTimer = setTimeout(() => {
         this.config.events?.afterAnimate?.call(this, new Event('afterAnimate'));
         animOpts?.complete?.();
       }, delay);
@@ -897,7 +908,7 @@ export abstract class BaseSeries {
       if (this.context.animate && merged.defer !== false) {
         label.attr('opacity', 0)
           .transition()
-          .delay(ENTRY_DATALABEL_DELAY + i * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(i, ENTRY_DATALABEL_DELAY, ENTRY_STAGGER_PER_ITEM, this.data.length))
           .duration(400).ease(EASE_ENTRY)
           .attr('opacity', 1);
       }

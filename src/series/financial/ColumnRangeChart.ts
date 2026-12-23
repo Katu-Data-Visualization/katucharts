@@ -3,7 +3,7 @@
  * each x (e.g. daily temperature min/max).
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
@@ -105,7 +105,7 @@ export class ColumnRangeChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

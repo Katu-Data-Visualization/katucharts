@@ -1,6 +1,6 @@
 import { symbol as d3Symbol, symbolCircle, symbolSquare, symbolDiamond, symbolTriangle, symbolTriangle2, symbolCross } from 'd3-shape';
 import 'd3-transition';
-import { BaseSeries } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
 import { ganttRow } from '../../utils/ganttRows';
@@ -95,7 +95,7 @@ export class TimelineChart extends BaseSeries {
     this.nodes.forEach(node => this.renderNode(node, inverted));
 
     if (this.context.animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
@@ -244,7 +244,7 @@ export class TimelineChart extends BaseSeries {
     if (this.context.animate) {
       g.attr('opacity', 0)
         .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-        .delay(node.index * ENTRY_STAGGER_PER_ITEM)
+        .delay(staggerDelay(node.index, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('opacity', 1);
     }
   }
@@ -265,7 +265,7 @@ export class TimelineChart extends BaseSeries {
       if (animate) {
         c.attr('r', 0)
           .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-          .delay(node.index * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(node.index, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
           .attr('r', node.radius);
       } else {
         c.attr('r', node.radius);

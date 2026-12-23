@@ -427,7 +427,7 @@ export class TreemapChart extends BaseSeries {
       if (this.context.animate) {
         textEl.attr('opacity', 0)
           .transition().duration(ENTRY_DURATION).ease(EASE_ENTRY)
-          .delay(ENTRY_DATALABEL_DELAY + i * ENTRY_STAGGER_PER_ITEM)
+          .delay(staggerDelay(i, ENTRY_DATALABEL_DELAY, ENTRY_STAGGER_PER_ITEM, leaves.length))
           .attr('opacity', 1);
       }
 

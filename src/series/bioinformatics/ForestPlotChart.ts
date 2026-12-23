@@ -5,7 +5,7 @@
  */
 
 import 'd3-transition';
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { FOREST_LABEL_GAP, forestEstimateText, forestFontPx, forestInterval, forestNameText } from '../../utils/forestPlotLabels';
 import {
@@ -138,7 +138,7 @@ export class ForestPlotChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(entryDur + data.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(entryDur + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
@@ -184,7 +184,7 @@ export class ForestPlotChart extends BaseSeries {
 
     if (animate) {
       diamond.attr('opacity', 0)
-        .transition().duration(duration).ease(EASE_ENTRY).delay(idx * ENTRY_STAGGER_PER_ITEM)
+        .transition().duration(duration).ease(EASE_ENTRY).delay(staggerDelay(idx, 0, ENTRY_STAGGER_PER_ITEM, this.data.length))
         .attr('opacity', 1);
     }
   }

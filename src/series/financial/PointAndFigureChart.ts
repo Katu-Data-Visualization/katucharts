@@ -3,7 +3,7 @@
  * and O's (falling prices) based on box-size quantized price movements.
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { correctFloat } from '../../utils/math';
 import { pointSlotWidth } from '../cartesian/pointGeometry';
@@ -229,7 +229,7 @@ export class PointAndFigureChart extends BaseSeries {
 
     if (animate) {
       const totalBoxes = this.getTotalBoxCount();
-      this.emitAfterAnimate(ENTRY_DURATION + totalBoxes * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(totalBoxes, ENTRY_STAGGER_PER_ITEM));
     }
   }
 

@@ -4,6 +4,7 @@ import type { InternalSeriesConfig } from '../../types/options';
 import { correctFloat } from '../../utils/math';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
 import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { MarkHighlight } from './markHighlight';
 import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
@@ -85,7 +86,7 @@ export class CandlestickChart extends BaseSeries {
     const selectColor = this.config.states?.select?.color;
     const selectBorderColor = this.config.states?.select?.borderColor;
 
-    const candles: any[] = [];
+    const highlight = new MarkHighlight(this.group, 'candlestick');
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
@@ -104,11 +105,10 @@ export class CandlestickChart extends BaseSeries {
       const bodyColor = style.fill;
       const lineColor = style.stroke;
 
-      const g = this.group.append('g')
+      const g = highlight.marks.append('g')
         .attr('class', this.getCandleClass())
         .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .style('cursor', this.config.cursor || 'pointer');
-      candles.push(g);
 
       const wick = g.append('line')
         .attr('x1', cx).attr('x2', cx)
@@ -146,17 +146,15 @@ export class CandlestickChart extends BaseSeries {
       if (this.config.enableMouseTracking !== false) {
         g.on('mouseover', (event: MouseEvent) => {
           const hoverWidthPlus = this.config.states?.hover?.lineWidthPlus ?? 2;
-          g.select('rect').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
+          const copy = highlight.show(g, inactiveOpacity)
+            .style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))');
+          copy.select('rect').attr('y', bodyY).attr('height', bodyH)
+            .transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('x', cx - barWidth * 0.7)
             .attr('width', barWidth * 1.4);
-          g.select('line').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
+          copy.select('line').attr('y1', yAxis.getPixelForValue(high)).attr('y2', yAxis.getPixelForValue(low))
+            .transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('stroke-width', candleLineWidth + hoverWidthPlus);
-          g.style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))');
-          candles.forEach(c => c.interrupt('highlight'));
-          candles.forEach(c => c.attr('opacity', 1));
-          candles.forEach((c, j) => {
-            if (j !== i) c.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', inactiveOpacity);
-          });
 
           this.context.events.emit('point:mouseover', {
             point: { ...d, open, high, low, close },
@@ -166,15 +164,7 @@ export class CandlestickChart extends BaseSeries {
           d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
-          g.select('rect').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('x', cx - barWidth / 2)
-            .attr('width', barWidth);
-          g.select('line').transition('size').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('stroke-width', candleLineWidth);
-          g.style('filter', '');
-          candles.forEach(c => c.interrupt('highlight'));
-          candles.forEach(c => c.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1));
-
+          highlight.hide();
           this.context.events.emit('point:mouseout', {
             point: d, index: i, series: this, event,
           });
@@ -324,7 +314,7 @@ export class OHLCChart extends BaseSeries {
     const upColor = this.config.upColor || '#2f7ed8';
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
-    const ohlcGroups: any[] = [];
+    const highlight = new MarkHighlight(this.group, 'ohlc');
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
@@ -337,11 +327,10 @@ export class OHLCChart extends BaseSeries {
       const cx = xAxis.getPixelForValue(d.x ?? i);
       const color = close >= open ? upColor : downColor;
 
-      const g = this.group.append('g')
+      const g = highlight.marks.append('g')
         .attr('class', 'katucharts-ohlc')
         .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .style('cursor', this.config.cursor || 'pointer');
-      ohlcGroups.push(g);
 
       if (animate) {
         g.attr('opacity', 0)
@@ -370,15 +359,10 @@ export class OHLCChart extends BaseSeries {
 
       if (this.config.enableMouseTracking !== false) {
         g.on('mouseover', (event: MouseEvent) => {
-          g.selectAll('line').interrupt('hover')
-            .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
+          highlight.show(g, inactiveOpacity)
+            .style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))')
+            .selectAll('line').transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('stroke-width', 3);
-          g.style('filter', 'drop-shadow(0 2px 4px rgba(0,0,0,0.25))');
-          ohlcGroups.forEach(o => o.interrupt('highlight'));
-          ohlcGroups.forEach(o => o.attr('opacity', 1));
-          ohlcGroups.forEach((o, j) => {
-            if (j !== i) o.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', inactiveOpacity);
-          });
           this.context.events.emit('point:mouseover', {
             point: { ...d, open, high, low, close },
             index: i, series: this, event,
@@ -387,12 +371,7 @@ export class OHLCChart extends BaseSeries {
           d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
-          g.selectAll('line').interrupt('hover')
-            .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('stroke-width', 1.5);
-          g.style('filter', '');
-          ohlcGroups.forEach(o => o.interrupt('highlight'));
-          ohlcGroups.forEach(o => o.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1));
+          highlight.hide();
           this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
           d.events?.mouseOut?.call(d, event);
         })

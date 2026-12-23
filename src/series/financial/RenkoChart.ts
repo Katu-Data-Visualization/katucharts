@@ -3,7 +3,7 @@
  * drawing uniform bricks only when price moves by a fixed amount.
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { pointSlotWidth } from '../cartesian/pointGeometry';
 import {
@@ -159,7 +159,7 @@ export class RenkoChart extends BaseSeries {
     }
 
     if (animate) {
-      this.emitAfterAnimate(ENTRY_DURATION + bricks.length * ENTRY_STAGGER_PER_ITEM);
+      this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(bricks.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
