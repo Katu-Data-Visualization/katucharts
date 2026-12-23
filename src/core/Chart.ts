@@ -11,7 +11,7 @@ import { SVGRenderer } from './SVGRenderer';
 import { EventBus } from './EventBus';
 import { StateManager } from './StateManager';
 import { ChartRegistry } from './Registry';
-import { LayoutEngine, type LayoutResult } from '../layout/LayoutEngine';
+import { LayoutEngine, type LayoutResult, type SideSpace } from '../layout/LayoutEngine';
 import { createAxis, type AxisInstance } from '../axis/Axis';
 import { BaseSeries, type SeriesContext } from '../series/BaseSeries';
 import { DataLabels } from '../components/DataLabels';
@@ -195,6 +195,7 @@ export class Chart {
       getAxisGroup: () => this.axisGroup,
       getEvents: () => this.events,
       getTooltip: () => this.tooltip,
+      fitAxisSpace: space => this.fitAxisSpace(space),
     });
     this.interactions = new InteractionController({
       getOptions: () => this.options,
@@ -432,6 +433,22 @@ export class Chart {
 
   private computeLayout(): void {
     this.layout = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight);
+  }
+
+  /**
+   * Recomputes the layout with the room the drawn axes need. The plot area object
+   * is updated in place because the tooltip, crosshair, axes and series hold it.
+   */
+  private fitAxisSpace(space: SideSpace): void {
+    const next = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight, space);
+    Object.assign(this.layout, next, { plotArea: Object.assign(this.layout.plotArea, next.plotArea) });
+    const { x, y, width, height } = this.layout.plotArea;
+    this.plotGroup.attr('transform', `translate(${x},${y})`);
+    this.plotGroup.selectAll('.katucharts-plot-background, .katucharts-plot-border')
+      .attr('width', width).attr('height', height);
+    this.renderer.updateClipPath(
+      this.clipPathId, -this.clipMargin, -this.clipMargin, width + 2 * this.clipMargin, height + 2 * this.clipMargin
+    );
   }
 
   private createStructuralGroups(): void {
@@ -1403,6 +1420,10 @@ export class Chart {
     this.renderStackLabels();
     this.renderTitles();
     this.renderLegend();
+    if (this.fixedAxisOverlay) {
+      this.exportButton?.updatePosition(this.chartWidth, this.chartHeight);
+      this.createFixedAxisOverlay();
+    }
     this.fireEvent('render');
   }
 

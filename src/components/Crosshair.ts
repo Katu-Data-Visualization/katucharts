@@ -78,7 +78,7 @@ export class Crosshair {
       }
       if (this.xLine) {
         const xPos = xSnap ? data.plotX : (data.event?.offsetX ?? data.plotX);
-        this.xLine.attr('x1', xPos).attr('x2', xPos).style('display', null);
+        this.xLine.attr('x1', xPos).attr('x2', xPos).attr('y2', plotArea.height).style('display', null);
 
         if (this.xLabel) {
           this.updateLabel(this.xLabel, xOpts.label!, data.point?.x ?? data.plotX, xPos, plotArea.height + 2, 'x');
@@ -86,7 +86,7 @@ export class Crosshair {
       }
       if (this.yLine) {
         const yPos = ySnap ? data.plotY : (data.event?.offsetY ?? data.plotY);
-        this.yLine.attr('y1', yPos).attr('y2', yPos).style('display', null);
+        this.yLine.attr('y1', yPos).attr('y2', yPos).attr('x2', plotArea.width).style('display', null);
 
         if (this.yLabel) {
           this.updateLabel(this.yLabel, yOpts.label!, data.point?.y ?? data.plotY, -2, yPos, 'y');

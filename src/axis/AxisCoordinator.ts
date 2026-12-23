@@ -7,17 +7,21 @@
  * (the chart still owns the `xAxes`/`yAxes` arrays).
  */
 
-import { select } from 'd3-selection';
+import { select, type Selection } from 'd3-selection';
 import 'd3-transition';
 import type { SVGRenderer } from '../core/SVGRenderer';
 import type { EventBus } from '../core/EventBus';
 import type { Tooltip } from '../components/Tooltip';
 import type { InternalConfig } from '../types/options';
-import type { LayoutResult } from '../layout/LayoutEngine';
+import type { LayoutResult, SideSpace } from '../layout/LayoutEngine';
+import { categoryLabelCap } from '../layout/LayoutEngine';
 import type { BaseSeries } from '../series/BaseSeries';
 import type { AxisInstance } from './Axis';
 import { NO_AXES_TYPES, ZERO_BASE_TYPES, isNonCartesianChart } from '../core/chartTypes';
 import { stackKey, accumulateSignedStackTotals } from '../core/StackComputer';
+
+/** Gap between an axis and the next one outward on the same side. */
+const AXIS_GAP = 8;
 
 type AxisGroup = ReturnType<SVGRenderer['createGroup']>;
 
@@ -30,6 +34,8 @@ export interface AxisHost {
   getAxisGroup(): AxisGroup;
   getEvents(): EventBus;
   getTooltip(): Tooltip | null;
+  /** Widens the chart margins to fit the vertical axes. Updates the plot area in place. */
+  fitAxisSpace(space: SideSpace): void;
 }
 
 export class AxisCoordinator {
@@ -134,8 +140,6 @@ export class AxisCoordinator {
       if (hasPercentStacking) {
         yMin = hasNegativeStack ? -100 : 0;
         yMax = 100;
-        axis.config.min = yMin;
-        axis.config.max = 100;
       } else {
         for (const key of stackPos.keys()) {
           for (const v of stackPos.get(key)!.values()) yMax = Math.max(yMax, v, 0);
@@ -164,12 +168,78 @@ export class AxisCoordinator {
           max: yMax,
           extraMinPadding: bubblePad,
           extraMaxPadding: bubblePad,
+          exact: hasPercentStacking,
         });
         axis.dataMin = yMin;
         axis.dataMax = yMax;
         this.applyUserExtremes(axis);
       }
     }
+
+    this.arrangeAxes();
+  }
+
+  /**
+   * Resolves the ticks of every axis, then gives the axes the room their labels
+   * and titles need: the side margins grow when the labels are wider than the
+   * layout assumed, and axes sharing a side are placed one after the other.
+   */
+  private arrangeAxes(): void {
+    const nonCartesian = isNonCartesianChart(this.host.getOptions().series);
+    const xAxes = this.host.getXAxes();
+    const yAxes = this.host.getYAxes();
+    const axes = [...xAxes, ...yAxes];
+    axes.forEach(axis => {
+      const isX = xAxes.includes(axis);
+      axis.hidden = nonCartesian || (axis.config.showEmpty === false && !this.hasSeriesForAxis(axis, isX));
+      axis.onTicksRendered = axis === xAxes[0] ? group => this.setupAxisLabelHover(group) : undefined;
+    });
+    if (nonCartesian) return;
+
+    /** Wider margins can change the ticks (a shorter plot gets fewer), so one more pass may follow. */
+    for (let pass = 0; pass < 2; pass++) {
+      const layout = this.host.getLayout();
+      axes.forEach(axis => axis.prepareTicks(layout.plotArea));
+      const left = this.placeSideAxes(axes.filter(a => a.isVertical() && !a.config.opposite));
+      const right = this.placeSideAxes(axes.filter(a => a.isVertical() && a.config.opposite));
+      const grow = (needed: number, available: number, fixed: boolean) => !fixed && needed > available + 0.5;
+      const growLeft = grow(left, layout.sideSpace.left, layout.sideSpace.leftFixed);
+      const growRight = grow(right, layout.sideSpace.right, layout.sideSpace.rightFixed);
+      if (!growLeft && !growRight) break;
+      this.host.fitAxisSpace({
+        left: growLeft ? left : layout.sideSpace.left,
+        right: growRight ? right : layout.sideSpace.right,
+      });
+    }
+
+    const { bandOffsets, plotArea } = this.host.getLayout();
+    axes.filter(axis => !axis.isVertical())
+      .forEach((axis, i) => { axis.sideOffset = bandOffsets[i] ?? 0; });
+    axes.forEach(axis => axis.prepareTicks(plotArea));
+  }
+
+  /**
+   * Stacks the axes of one side outward and returns the room they take. Axes
+   * that cover different vertical bands (stock panes) sit side by side at the
+   * plot edge, and a configured `offset` is used as it is.
+   */
+  private placeSideAxes(axes: AxisInstance[]): number {
+    const cap = categoryLabelCap(this.host.getLayout().chartWidth);
+    const placed: { top: number; bottom: number; edge: number }[] = [];
+    let total = 0;
+    for (const axis of axes) {
+      const space = axis.measureSideSpace(cap);
+      const band = axis.config.isX ? { top: 0, height: Infinity } : axis.getPaneBand();
+      const bottom = band.top + band.height;
+      const inner = placed.filter(p => p.top < bottom - 1 && band.top < p.bottom - 1);
+      const automatic = inner.reduce((edge, p) => Math.max(edge, p.edge + AXIS_GAP), 0);
+      axis.sideOffset = axis.config.offset ?? automatic;
+      if (space <= 0) continue;
+      const edge = axis.sideOffset + space;
+      placed.push({ top: band.top, bottom, edge });
+      total = Math.max(total, edge);
+    }
+    return total;
   }
 
   /**
@@ -203,28 +273,17 @@ export class AxisCoordinator {
     const axisGroup = this.host.getAxisGroup();
     const layout = this.host.getLayout();
     axisGroup.selectAll('*').remove();
+    /** Plot line labels raised above the series by the previous render. */
+    const plotGroup = (axisGroup.node() as SVGGElement).parentNode as SVGGElement | null;
+    if (plotGroup) select(plotGroup).selectChildren('[data-axis]').remove();
 
-    if (isNonCartesianChart(this.host.getOptions().series)) return;
-
-    for (const axis of this.host.getXAxes()) {
-      if (axis.config.showEmpty === false && !this.hasSeriesForAxis(axis, true)) continue;
+    for (const axis of [...this.host.getXAxes(), ...this.host.getYAxes()]) {
       axis.render(axisGroup as any, layout.plotArea);
     }
-    for (const axis of this.host.getYAxes()) {
-      if (axis.config.showEmpty === false && !this.hasSeriesForAxis(axis, false)) continue;
-      axis.render(axisGroup as any, layout.plotArea);
-    }
-
-    this.setupAxisLabelHover();
   }
 
-  private setupAxisLabelHover(): void {
+  private setupAxisLabelHover(xAxisGroup: Selection<SVGGElement, unknown, null, undefined>): void {
     const xAxis = this.host.getXAxes()[0];
-    if (!xAxis) return;
-
-    const axisGroup = this.host.getAxisGroup();
-    const xAxisGroup = axisGroup.select('.katucharts-axis-x');
-    if (xAxisGroup.empty()) return;
 
     const tickGroups = xAxisGroup.selectAll<SVGGElement, any>('.tick');
     const options = this.host.getOptions();
@@ -232,19 +291,22 @@ export class AxisCoordinator {
     const yAxes = this.host.getYAxes();
     const events = this.host.getEvents();
 
+    /** Read every box before inserting anything: alternating the two forces a layout per tick. */
+    const boxes: { text: SVGTextElement; bbox: DOMRect }[] = [];
     tickGroups.each(function () {
-      const g = select(this as SVGGElement);
-      const text = g.select('text');
-      if (text.empty()) return;
-      const bbox = (text.node() as SVGTextElement).getBBox();
-      g.insert('rect', 'text')
+      const text = this.querySelector('text');
+      if (!text || text.style.display === 'none') return;
+      boxes.push({ text, bbox: text.getBBox() });
+    });
+    for (const { text, bbox } of boxes) {
+      select(text.parentNode as SVGGElement).insert('rect', 'text')
         .attr('x', bbox.x - 4)
         .attr('y', bbox.y - 2)
         .attr('width', bbox.width + 8)
         .attr('height', bbox.height + 4)
         .attr('fill', 'transparent')
         .attr('class', 'katucharts-tick-hitarea');
-    });
+    }
 
     tickGroups
       .style('cursor', 'pointer')
