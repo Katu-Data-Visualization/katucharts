@@ -4,6 +4,7 @@ import { templateFormat, dateFormat, sanitizeColor } from '../utils/format';
 import { createDiv, removeElement } from '../utils/dom';
 import { throttle } from '../utils/throttle';
 import { correctFloat } from '../utils/math';
+import { DEFAULT_POINT_FORMAT, defaultRow } from './tooltipValue';
 
 export interface TooltipPointData {
   point: PointOptions;
@@ -423,6 +424,20 @@ export class Tooltip {
     );
   }
 
+  /** Row of a point under the chart's own `pointFormat`, or the default one of its type. */
+  private pointRow(data: TooltipPointData, context: Record<string, any>): string {
+    const format = this.config.pointFormat ?? '';
+    if (format !== DEFAULT_POINT_FORMAT) return this.fillTemplate(format, context);
+    const own = data.series.config?.tooltip as TooltipOptions | undefined;
+    const { template, ...values } = defaultRow(data.series.config?._internalType, data.point, value => this.formatValueWith(
+      value,
+      own?.valueDecimals ?? this.config.valueDecimals,
+      own?.valuePrefix ?? this.config.valuePrefix,
+      own?.valueSuffix ?? this.config.valueSuffix,
+    ));
+    return this.fillTemplate(template, { ...context, point: { ...context.point, ...values } });
+  }
+
   /** `{point.y}` prints the decorated value; `{point.y:.1f}` formats the number itself. */
   private fillTemplate(template: string, context: Record<string, any>): string {
     return templateFormat(template.replace(/\{point\.y\}/g, '{point.formattedY}'), context, true);
@@ -484,11 +499,12 @@ export class Tooltip {
     }
 
     const headerFmt = seriesTooltip?.headerFormat ?? this.config.headerFormat ?? '';
-    const pointFmt = seriesTooltip?.pointFormat ?? this.config.pointFormat ?? '';
     const footerFmt = seriesTooltip?.footerFormat ?? this.config.footerFormat ?? '';
 
     const header = this.fillTemplate(headerFmt, context);
-    const body = this.fillTemplate(pointFmt, context);
+    const body = seriesTooltip?.pointFormat
+      ? this.fillTemplate(seriesTooltip.pointFormat, context)
+      : this.pointRow(data, context);
     const footer = this.fillTemplate(footerFmt, context);
 
     let totalLine = '';
@@ -582,7 +598,7 @@ export class Tooltip {
         }
       }
 
-      parts.push(this.fillTemplate(this.config.pointFormat ?? '', rowContext));
+      parts.push(this.pointRow(p, rowContext));
     }
 
     parts.push(this.fillTemplate(firstTooltip?.footerFormat ?? this.config.footerFormat ?? '', frame));

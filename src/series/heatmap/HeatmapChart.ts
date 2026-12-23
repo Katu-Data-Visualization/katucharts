@@ -131,7 +131,6 @@ export class HeatmapChart extends BaseSeries {
             plotX: slot.x + slot.width / 2,
             plotY: slot.y + slot.height / 2,
           });
-          d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent, d: any) => {
           hoverGroup.selectAll('*').remove();
@@ -139,7 +138,6 @@ export class HeatmapChart extends BaseSeries {
 
           const i = data.indexOf(d);
           this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-          d.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent, d: any) => {
           this.firePointClick(d, data.indexOf(d), event);

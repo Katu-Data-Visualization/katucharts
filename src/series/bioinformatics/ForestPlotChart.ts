@@ -201,8 +201,6 @@ export class ForestPlotChart extends BaseSeries {
         point: d, index: i, series: this, event,
         plotX: cx, plotY: cy,
       });
-      d.events?.mouseOver?.call(d, event);
-      this.config.point?.events?.mouseOver?.call(d, event);
     })
     .on('mouseout', (event: MouseEvent) => {
       g.style('filter', '');
@@ -210,8 +208,6 @@ export class ForestPlotChart extends BaseSeries {
         .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
         .attr('opacity', 1);
       this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-      d.events?.mouseOut?.call(d, event);
-      this.config.point?.events?.mouseOut?.call(d, event);
     })
     .on('click', (event: MouseEvent) => {
       this.firePointClick(d, i, event);

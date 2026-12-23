@@ -5,6 +5,7 @@
 import type { KatuChartsOptions } from '../types/options';
 import { DEFAULT_COLORS } from '../utils/color';
 import { DEFAULT_CHART_TEXT_SIZE } from '../utils/chartText';
+import { DEFAULT_POINT_FORMAT } from '../components/tooltipValue';
 
 export const defaultOptions: KatuChartsOptions = {
   chart: {
@@ -98,7 +99,7 @@ export const defaultOptions: KatuChartsOptions = {
     useHTML: false,
     followPointer: false,
     headerFormat: '<span style="font-size: 10px">{point.key}</span><br/>',
-    pointFormat: '<span style="color:{point.color}">\u25CF</span> {series.name}: <b>{point.y}</b><br/>',
+    pointFormat: DEFAULT_POINT_FORMAT,
     footerFormat: '',
     backgroundColor: 'rgba(247,247,247,0.85)',
     borderColor: undefined,

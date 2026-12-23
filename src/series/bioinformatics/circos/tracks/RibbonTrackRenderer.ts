@@ -56,7 +56,7 @@ export function renderRibbonTrack(
         opts.events.emit('point:mouseover', {
           point: { name: `${d.sourceChr}→${d.targetChr}`, custom: d },
           index: ribbonData.indexOf(d), series: opts.seriesRef, event,
-          plotX: 0, plotY: 0,
+          ...opts.seriesRef.pointerPosition(event),
         });
       })
       .on('mouseout', (event: MouseEvent, d: CircosDataPoint) => {
@@ -65,6 +65,9 @@ export function renderRibbonTrack(
           point: { name: `${d.sourceChr}→${d.targetChr}` },
           index: ribbonData.indexOf(d), series: opts.seriesRef, event,
         });
+      })
+      .on('click', (event: MouseEvent, d: CircosDataPoint) => {
+        opts.seriesRef.firePointClick({ name: `${d.sourceChr}→${d.targetChr}`, custom: d }, ribbonData.indexOf(d), event);
       });
   }
 }

@@ -358,7 +358,6 @@ export class PolarChart extends BaseSeries {
               point: d, index: i, series: this, event,
               plotX: cx + px, plotY: cy + py,
             });
-            d.events?.mouseOver?.call(d, event);
           })
           .on('mouseout', (event: MouseEvent, d: PointOptions) => {
             const target = select(event.currentTarget as SVGCircleElement);
@@ -367,7 +366,6 @@ export class PolarChart extends BaseSeries {
 
             const i = data.indexOf(d);
             this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-            d.events?.mouseOut?.call(d, event);
           })
           .on('click', (event: MouseEvent, d: PointOptions) => {
             this.firePointClick(d, data.indexOf(d), event);
@@ -456,7 +454,6 @@ export class PolarChart extends BaseSeries {
             point: d, index: i, series: this, event,
             plotX: cx + r * Math.cos(midAngle), plotY: cy + r * Math.sin(midAngle),
           });
-          d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent, d: PointOptions) => {
           const target = select(event.currentTarget as SVGPathElement);
@@ -466,7 +463,6 @@ export class PolarChart extends BaseSeries {
 
           const i = data.indexOf(d);
           this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-          d.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent, d: PointOptions) => {
           this.firePointClick(d, data.indexOf(d), event);

@@ -277,8 +277,6 @@ export class WaterfallChart extends BaseSeries {
           plotX: inverted ? across : along,
           plotY: inverted ? along : across,
         });
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: ProcessedWaterfallPoint) => {
         const target = event.currentTarget as SVGRectElement;
@@ -289,8 +287,6 @@ export class WaterfallChart extends BaseSeries {
 
         const idx = processed.indexOf(d);
         this.context.events.emit('point:mouseout', { point: d, index: idx, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: ProcessedWaterfallPoint) => {
         const idx = processed.indexOf(d);

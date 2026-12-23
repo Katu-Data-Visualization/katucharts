@@ -73,19 +73,26 @@ function renderScatterSVG(
   }
 
   if (opts.events && opts.seriesRef) {
+    const sizeOf = (d: any): number =>
+      applyRules(d, track.data.indexOf(d), track.rules, { color, opacity: track.opacity ?? 0.7, size: pointRadius, show: true }).size;
     circles
       .on('mouseover', (event: MouseEvent, d: any) => {
+        (event.currentTarget as SVGCircleElement).setAttribute('r', String(sizeOf(d) * 1.5));
         opts.events.emit('point:mouseover', {
           point: { name: d.chr, x: d.start, y: d.value, custom: d },
           index: track.data.indexOf(d), series: opts.seriesRef, event,
-          plotX: 0, plotY: 0,
+          ...opts.seriesRef.pointerPosition(event),
         });
       })
       .on('mouseout', (event: MouseEvent, d: any) => {
+        (event.currentTarget as SVGCircleElement).setAttribute('r', String(sizeOf(d)));
         opts.events.emit('point:mouseout', {
           point: { name: d.chr, x: d.start, y: d.value },
           index: track.data.indexOf(d), series: opts.seriesRef, event,
         });
+      })
+      .on('click', (event: MouseEvent, d: any) => {
+        opts.seriesRef.firePointClick({ name: d.chr, x: d.start, y: d.value, custom: d }, track.data.indexOf(d), event);
       });
   }
 }

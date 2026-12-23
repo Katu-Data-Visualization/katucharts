@@ -432,7 +432,7 @@ export class BarRaceChart extends BaseSeries {
           series: self,
           event,
           plotX: self.nameColumnWidth + self.valueScale(d.value),
-          plotY: 0,
+          plotY: self.pointerPosition(event).plotY,
         });
       })
       .on('mouseout', function(event: MouseEvent, d: RaceEntry) {
@@ -450,6 +450,9 @@ export class BarRaceChart extends BaseSeries {
           series: self,
           event,
         });
+      })
+      .on('click', function(event: MouseEvent, d: RaceEntry) {
+        self.firePointClick({ name: d.name, y: d.value }, barGroups.data().indexOf(d), event);
       });
   }
 

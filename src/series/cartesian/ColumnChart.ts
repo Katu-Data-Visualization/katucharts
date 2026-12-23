@@ -784,8 +784,6 @@ export class ColumnChart extends BaseSeries {
         }
 
         this.startHover(target, event);
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
         if (this.config.enableMouseTracking === false) return;
@@ -825,8 +823,6 @@ export class ColumnChart extends BaseSeries {
         this.hovered = null;
         const i = this.data.indexOf(d);
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
         const i = this.data.indexOf(d);

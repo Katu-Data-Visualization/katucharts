@@ -225,9 +225,9 @@ export class CircosSpiralChart extends BaseSeries {
             .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('opacity', 1);
           this.context.events.emit('point:mouseover', {
-            point: { name: `segment-${d.index}`, custom: { value: d.value, index: d.index } },
+            point: { name: `segment-${d.index}`, y: d.value, custom: { value: d.value, index: d.index } },
             index: d.index, series: this, event,
-            plotX: 0, plotY: 0,
+            ...this.pointerPosition(event),
           });
         })
         .on('mouseout', (event: MouseEvent, d: ResolvedSegment) => {
@@ -240,6 +240,11 @@ export class CircosSpiralChart extends BaseSeries {
             point: { name: `segment-${d.index}` },
             index: d.index, series: this, event,
           });
+        })
+        .on('click', (event: MouseEvent, d: ResolvedSegment) => {
+          this.firePointClick(
+            { name: `segment-${d.index}`, y: d.value, custom: { value: d.value, index: d.index } } as any, d.index, event,
+          );
         });
     }
 

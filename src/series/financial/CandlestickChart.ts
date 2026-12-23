@@ -163,14 +163,12 @@ export class CandlestickChart extends BaseSeries {
             index: i, series: this, event,
             ...plotPosition(cx, yAxis.getPixelForValue((high + low) / 2), inverted),
           });
-          d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
           highlight.hide();
           this.context.events.emit('point:mouseout', {
             point: d, index: i, series: this, event,
           });
-          d.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent) => {
           if (!this.firePointClick(d, i, event)) return;
@@ -372,12 +370,10 @@ export class OHLCChart extends BaseSeries {
             index: i, series: this, event,
             ...plotPosition(cx, yAxis.getPixelForValue((high + low) / 2), inverted),
           });
-          d.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
           highlight.hide();
           this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-          d.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent) => {
           this.firePointClick(d, i, event);

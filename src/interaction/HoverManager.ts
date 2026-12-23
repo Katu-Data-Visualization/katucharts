@@ -165,7 +165,7 @@ export class HoverManager {
     const { group, data, xAxis, plotArea } = config;
 
     this.inverted = !!xAxis.config._inverted;
-    this.validData = data.filter(d => d.y !== null && d.y !== undefined);
+    this.validData = data.filter(d => (d.y ?? (d as { high?: number }).high ?? null) !== null);
     const positions = Float64Array.from(this.validData, (d, i) => xAxis.getPixelForValue(d.x ?? i));
     if (positions.some((px, i) => i > 0 && px < positions[i - 1])) {
       const order = Array.from(positions.keys()).sort((a, b) => positions[a] - positions[b]);
@@ -346,8 +346,6 @@ export class HoverManager {
     events.emit('point:mouseover', {
       point: d, index: this.dataIndex(idx), series, event, plotX: cx, plotY: cy,
     });
-    d.events?.mouseOver?.call(d, event);
-    (series.config as any).point?.events?.mouseOver?.call(d, event);
   }
 
   hideHover(event: MouseEvent): void {
@@ -356,8 +354,6 @@ export class HoverManager {
     if (this.currentIdx >= 0) {
       const d = this.validData[this.currentIdx];
       events.emit('point:mouseout', { point: d, index: this.dataIndex(this.currentIdx), series, event });
-      d.events?.mouseOut?.call(d, event);
-      (series.config as any).point?.events?.mouseOut?.call(d, event);
     }
 
     this.halo.transition().duration(HOVER_DURATION).ease(EASE_HOVER)

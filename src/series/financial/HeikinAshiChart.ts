@@ -1,5 +1,6 @@
 import { CandlestickChart } from './CandlestickChart';
 import type { InternalSeriesConfig } from '../../types/options';
+import { correctFloat } from '../../utils/math';
 
 export class HeikinAshiChart extends CandlestickChart {
   constructor(config: InternalSeriesConfig) {
@@ -32,9 +33,9 @@ export class HeikinAshiChart extends CandlestickChart {
       const low = d.low ?? open;
       const close = d.close ?? open;
 
-      const haClose = (open + high + low + close) / 4;
+      const haClose = correctFloat((open + high + low + close) / 4);
 
-      const haOpen: number = prev ? (prev.open + prev.close) / 2 : (open + close) / 2;
+      const haOpen: number = correctFloat(prev ? (prev.open + prev.close) / 2 : (open + close) / 2);
       prev = { open: haOpen, close: haClose };
 
       const haHigh = Math.max(high, haOpen, haClose);

@@ -406,8 +406,6 @@ export class ItemChart extends BaseSeries {
             .transition('fade').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
           const cat = cats[d.catIndex];
           self.context.events.emit('point:mouseover', { point: cat.point, index: cat.dataIndex, series: self, event, plotX: d.x, plotY: d.y });
-          cat.point.events?.mouseOver?.call(cat.point, event);
-          self.config.point?.events?.mouseOver?.call(cat.point, event);
         })
         .on('mouseout', function (event: MouseEvent, d: Seat) {
           select(this).transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER).attr('r', layout.radius);
@@ -415,7 +413,6 @@ export class ItemChart extends BaseSeries {
           sel.transition('fade').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
           const cat = cats[d.catIndex];
           self.context.events.emit('point:mouseout', { point: cat.point, index: cat.dataIndex, series: self, event });
-          cat.point.events?.mouseOut?.call(cat.point, event);
         })
         .on('click', function (event: MouseEvent, d: Seat) {
           const cat = cats[d.catIndex];

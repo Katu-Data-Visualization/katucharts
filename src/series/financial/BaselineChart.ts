@@ -2,6 +2,7 @@ import { select } from 'd3-selection';
 import { BaseSeries } from '../BaseSeries';
 import { area as d3area, line as d3line, curveLinear } from 'd3-shape';
 import type { InternalSeriesConfig } from '../../types/options';
+import { HoverManager } from '../../interaction/HoverManager';
 import { ENTRY_DURATION, EASE_ENTRY } from '../../core/animationConstants';
 
 interface ZoneConfig {
@@ -95,6 +96,29 @@ export class BaselineChart extends BaseSeries {
     if (animate) {
       this.animateDrawIn(lineWidth);
     }
+
+    if (this.config.enableMouseTracking === false) return;
+    const hover = this.config.marker?.states?.hover;
+    const halo = this.config.states?.hover?.halo;
+    new HoverManager({
+      series: this,
+      group: this.group,
+      data: validData,
+      xAxis,
+      yAxis,
+      plotArea,
+      events: this.context.events,
+      haloSize: halo?.size ?? 10,
+      haloOpacity: halo?.opacity ?? 0.25,
+      markerRadius: 0,
+      hoverRadius: hover?.radius ?? 6,
+      hoverLineWidth: 1,
+      cursor: this.config.cursor || 'pointer',
+      lineWidthPlus: 0,
+      baseLineWidth: lineWidth,
+      getColor: d => d.color || ((d.y ?? 0) >= threshold ? topLine.color : bottomLine.color),
+      onClick: (d, index, marker, event) => this.handlePointSelect(marker, d, index, event),
+    });
   }
 
   /**

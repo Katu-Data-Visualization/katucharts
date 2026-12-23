@@ -298,8 +298,6 @@ export class ViolinChart extends BaseSeries {
         point: d, index: i, series: this, event,
         plotX: cx, plotY: medianPx,
       });
-      d.events?.mouseOver?.call(d, event);
-      this.config.point?.events?.mouseOver?.call(d, event);
     })
     .on('mouseout', (event: MouseEvent) => {
       g.selectAll('path').interrupt('hover')
@@ -307,8 +305,6 @@ export class ViolinChart extends BaseSeries {
         .attr('fill-opacity', this.config.fillOpacity ?? 0.3);
       g.style('filter', '');
       this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-      d.events?.mouseOut?.call(d, event);
-      this.config.point?.events?.mouseOut?.call(d, event);
     })
     .on('click', (event: MouseEvent) => {
       this.firePointClick(d, i, event);

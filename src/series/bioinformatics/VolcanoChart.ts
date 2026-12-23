@@ -270,8 +270,6 @@ export class VolcanoChart extends BaseSeries {
           plotX: positions[i]?.cx ?? 0,
           plotY: positions[i]?.cy ?? 0,
         });
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
         const target = event.currentTarget as SVGElement;
@@ -288,8 +286,6 @@ export class VolcanoChart extends BaseSeries {
         target.style.filter = '';
 
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
         const i = data.indexOf(d);

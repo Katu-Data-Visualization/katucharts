@@ -58,6 +58,7 @@ export class InteractionController {
   constructor(private host: InteractionHost) {}
 
   setup(): void {
+    this.setupPointEvents();
     this.setupSeriesDimming();
     this.setupDrilldown();
     this.setupZoom();
@@ -82,6 +83,39 @@ export class InteractionController {
     if (!deepEqual(before.accessibility, options.accessibility) || before.title?.text !== options.title?.text) {
       this.setupAccessibility();
     }
+  }
+
+  /**
+   * Fires `mouseOver` and `mouseOut` of the points of every series type, the
+   * point's own handler before the one its series has for all of them. Each over
+   * is followed by one out, also when a mark goes away under the pointer.
+   */
+  private setupPointEvents(): void {
+    type Hover = { point: any; index: number; series: any; event: MouseEvent };
+    const events = this.host.getEvents();
+    const fire = (name: 'mouseOver' | 'mouseOut', { point, series }: Hover, event: MouseEvent) => {
+      point.events?.[name]?.call(point, event);
+      series.config?.point?.events?.[name]?.call(point, event);
+    };
+    let hovered: Hover | null = null;
+    const leave = (event: MouseEvent) => {
+      const left = hovered;
+      hovered = null;
+      if (left) fire('mouseOut', left, event);
+    };
+    events.on('point:mouseover', (data: Hover & { point: any }) => {
+      /** Hovering an axis label shows a tooltip without being on a point. */
+      if (!data.series || !data.event || !data.point || data.point.matchingPoints) return;
+      const same = hovered !== null && hovered.series === data.series && hovered.index === data.index;
+      /** An area reports its closest point on every move. */
+      if (same && data.event.type === 'mousemove') return;
+      leave(data.event);
+      hovered = data;
+      fire('mouseOver', data, data.event);
+    });
+    events.on('point:mouseout', (data: Hover) => {
+      if (hovered && data.series === hovered.series) leave(data.event);
+    });
   }
 
   refreshAccessibility(): void {

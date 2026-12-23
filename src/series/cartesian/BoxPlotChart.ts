@@ -353,8 +353,6 @@ export class BoxPlotChart extends BaseSeries {
         plotX: this.context.inverted ? medianPx : cx,
         plotY: this.context.inverted ? cx : medianPx,
       });
-      d.events?.mouseOver?.call(d, event);
-      this.config.point?.events?.mouseOver?.call(d, event);
     })
     .on('mouseout', (event: MouseEvent) => {
       g.style('filter', '');
@@ -365,8 +363,6 @@ export class BoxPlotChart extends BaseSeries {
         .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
         .style('opacity', null);
       this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-      d.events?.mouseOut?.call(d, event);
-      this.config.point?.events?.mouseOut?.call(d, event);
     })
     .on('click', (event: MouseEvent) => {
       this.firePointClick(d, i, event);

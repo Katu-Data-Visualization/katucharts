@@ -3,7 +3,7 @@
  * with shared data labels, selection, clipping, shadow, and inactive state support.
  */
 
-import { select, type Selection } from 'd3-selection';
+import { pointer, select, type Selection } from 'd3-selection';
 import 'd3-transition';
 import type { InternalSeriesConfig, SeriesOptions, PointOptions, PlotArea } from '../types/options';
 import type { AxisInstance } from '../axis/Axis';
@@ -60,9 +60,11 @@ export interface SeriesContext {
  * Clicks already dispatched to a point. A point's own element handler runs
  * before the event bubbles to the shared svg/container listeners, so those use
  * this set to avoid firing the click a second time (for a nearby line point or
- * as a chart click).
+ * as a chart click). The finance and bio bundles carry their own copy of this
+ * module, so the set lives on `globalThis` for all of them to share.
  */
-export const handledClicks = new WeakSet<Event>();
+const HANDLED_CLICKS = Symbol.for('katucharts.handledClicks');
+export const handledClicks: WeakSet<Event> = ((globalThis as any)[HANDLED_CLICKS] ??= new WeakSet<Event>());
 
 function defineHidden(target: object, key: string, value: unknown): void {
   try {
@@ -125,6 +127,8 @@ export abstract class BaseSeries {
   protected group!: Selection<SVGGElement, unknown, null, undefined>;
   protected clipId?: string;
   protected selectedPoints: Set<number> = new Set();
+  /** What each selected mark looked like before, to put back when it is unselected. */
+  private unselectedStyles = new WeakMap<Element, Record<string, string | null>>();
   visible: boolean;
   data: PointOptions[];
   private _cachedExtents: { xMin: number; xMax: number; yMin: number; yMax: number } | null = null;
@@ -186,11 +190,9 @@ export abstract class BaseSeries {
 
     this.group
       .on('mouseenter', () => {
-        this.config.events?.mouseOver?.call(this, new Event('mouseOver'));
         this.context.events.emit('series:mouseenter', this);
       })
       .on('mouseleave', () => {
-        this.config.events?.mouseOut?.call(this, new Event('mouseOut'));
         this.context.events.emit('series:mouseleave', this);
       });
   }
@@ -210,11 +212,18 @@ export abstract class BaseSeries {
    */
   reset(): void {
     const { visible } = this;
+    const kept = this.viewState();
     this.destroy();
     delete (this as any).context;
     delete (this as any).group;
     this.adoptState(this.config);
+    Object.assign(this, kept);
     this.visible = visible;
+  }
+
+  /** Fields holding what the reader did to the view (drill level, map position), which a redraw keeps. */
+  protected viewState(): object {
+    return {};
   }
 
   /** Takes over a new config. The type's constructor may adjust the config, so it runs on it first. */
@@ -335,6 +344,12 @@ export abstract class BaseSeries {
     return { point: d, index: this.data.indexOf(d), plotX: 0, plotY: 0 };
   }
 
+  /** Where the pointer is on the plot, for the tooltip of a mark too large or too bent to have one place. */
+  pointerPosition(event: MouseEvent): { plotX: number; plotY: number } {
+    const [plotX, plotY] = pointer(event, this.group.node());
+    return { plotX, plotY };
+  }
+
   protected startHover(el: SVGElement, event: MouseEvent): void {
     this.hovered = { el, event };
     this.context.events.emit('point:mouseover', { ...this.hoverPoint(select<SVGElement, PointOptions>(el).datum()), series: this, event });
@@ -396,6 +411,10 @@ export abstract class BaseSeries {
 
     if (!this.group) return;
 
+    for (const child of this.linkedSeries()) {
+      if (child.visible !== visible) child.setVisible(visible, animate);
+    }
+
     const { group } = this;
     /** A hide still running would leave the series out of sight after it is shown again. */
     group.interrupt();
@@ -426,6 +445,23 @@ export abstract class BaseSeries {
 
   toggleVisible(): void {
     this.setVisible(!this.visible);
+  }
+
+  /** Series bound to this one through `linkedTo` (an id, `:previous` or `:next`), which show and hide with it. */
+  private linkedSeries(): BaseSeries[] {
+    const all = this.context.allSeries ?? [];
+    const masterFrom = (i: number, step: number): BaseSeries | undefined => {
+      let at = i + step;
+      while (all[at] && all[at].config.linkedTo != null) at += step;
+      return all[at];
+    };
+    return all.filter((s, i) => {
+      const { linkedTo } = s.config;
+      if (linkedTo == null || s === this) return false;
+      if (linkedTo === ':previous') return masterFrom(i, -1) === this;
+      if (linkedTo === ':next') return masterFrom(i, 1) === this;
+      return this.config.id === linkedTo;
+    });
   }
 
   getDataExtents(): { xMin: number; xMax: number; yMin: number; yMax: number } {
@@ -1008,13 +1044,23 @@ export abstract class BaseSeries {
 
   protected applySelectStyle(element: Selection<any, any, any, any>): void {
     const selectState = this.config.states?.select;
+    const node = element.node() as Element | null;
+    if (node) {
+      this.unselectedStyles.set(node, Object.fromEntries(
+        ['fill', 'stroke', 'stroke-width'].map(name => [name, node.getAttribute(name)]),
+      ));
+    }
     if (selectState?.color) element.attr('fill', selectState.color);
     if (selectState?.borderColor) element.attr('stroke', selectState.borderColor);
     if (selectState?.borderWidth !== undefined) element.attr('stroke-width', selectState.borderWidth);
   }
 
   protected clearSelectStyle(element: Selection<any, any, any, any>): void {
-    element.attr('fill', null).attr('stroke', null).attr('stroke-width', null);
+    const node = element.node() as Element | null;
+    const before = node && this.unselectedStyles.get(node);
+    if (!before) return;
+    for (const [name, value] of Object.entries(before)) element.attr(name, value);
+    this.unselectedStyles.delete(node);
   }
 
   protected attachPointEvents(
@@ -1024,9 +1070,6 @@ export abstract class BaseSeries {
   ): void {
     if (this.config.enableMouseTracking === false) return;
 
-    const pointEvents = point.events || {};
-    const seriesPointEvents = this.config.point?.events || {};
-
     element
       .on('mouseover', (event: MouseEvent) => {
         this.context.events.emit('point:mouseover', {
@@ -1034,13 +1077,9 @@ export abstract class BaseSeries {
           plotX: this.context.xAxis.getPixelForValue(point.x ?? index),
           plotY: this.context.yAxis.getPixelForValue(point.y ?? 0),
         });
-        pointEvents.mouseOver?.call(point, event);
-        seriesPointEvents.mouseOver?.call(point, event);
       })
       .on('mouseout', (event: MouseEvent) => {
         this.context.events.emit('point:mouseout', { point, index, series: this, event });
-        pointEvents.mouseOut?.call(point, event);
-        seriesPointEvents.mouseOut?.call(point, event);
       })
       .on('click', (event: MouseEvent) => {
         if (this.firePointClick(point, index, event)) this.handlePointSelect(element, point, index, event);

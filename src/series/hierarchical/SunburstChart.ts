@@ -39,6 +39,10 @@ export class SunburstChart extends BaseSeries {
     config.showInLegend = false;
   }
 
+  protected viewState(): object {
+    return { currentRoot: this.currentRoot };
+  }
+
   render(): void {
     const { plotArea, colors } = this.context;
     const animate = this.context.animate;
@@ -252,7 +256,6 @@ export class SunburstChart extends BaseSeries {
             index: i, series: self, event,
             plotX: cx + centroid[0], plotY: cy + centroid[1],
           });
-          d.data.events?.mouseOver?.call(d.data, event);
         })
         .on('mouseout', function(event: MouseEvent, d: any) {
           const target = select(this);
@@ -263,7 +266,6 @@ export class SunburstChart extends BaseSeries {
 
           const i = nonRoot.indexOf(d);
           self.context.events.emit('point:mouseout', { point: { ...d.data, value: d.value, y: d.value ?? d.data.value }, index: i, series: self, event });
-          d.data.events?.mouseOut?.call(d.data, event);
         })
         .on('click', function(event: MouseEvent, d: any) {
           const i = nonRoot.indexOf(d);
@@ -648,7 +650,7 @@ export class SunburstChart extends BaseSeries {
 
     const crumbG = this.group.append('g')
       .attr('class', 'katucharts-sunburst-breadcrumbs')
-      .attr('transform', `translate(0,-15)`);
+      .attr('transform', `translate(0,${Math.max(-15, 10 - this.context.plotArea.y)})`);
 
     let offsetX = 0;
 

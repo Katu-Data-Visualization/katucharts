@@ -90,9 +90,10 @@ export class WordcloudChart extends BaseSeries {
       disposeMeasurer();
     }
 
+    const tracking = this.config.enableMouseTracking !== false;
     placed.forEach((p) => {
       const color = p.word.color || colors[p.originalIndex % Math.max(1, colors.length)] || textColor;
-      rootGroup.append('text')
+      const text = rootGroup.append('text')
         .attr('x', p.x)
         .attr('y', p.y)
         .attr('text-anchor', 'middle')
@@ -101,8 +102,25 @@ export class WordcloudChart extends BaseSeries {
         .attr('font-size', p.fontSize)
         .attr('font-family', fontFamily)
         .attr('fill', color)
-        .style('pointer-events', 'none')
+        .style('pointer-events', tracking ? 'auto' : 'none')
         .text(p.word.name);
+      if (!tracking) return;
+
+      const point = p.word as any;
+      const index = this.data.findIndex(d => d === point || (d as any)?.name === point.name);
+      text.style('cursor', this.config.cursor || 'pointer')
+        .on('mouseover', (event: MouseEvent) => {
+          rootGroup.selectAll('text').attr('opacity', 0.35);
+          text.attr('opacity', 1);
+          this.context.events.emit('point:mouseover', { point, index, series: this, event, plotX: p.x, plotY: p.y });
+        })
+        .on('mouseout', (event: MouseEvent) => {
+          rootGroup.selectAll('text').attr('opacity', null);
+          this.context.events.emit('point:mouseout', { point, index, series: this, event });
+        })
+        .on('click', (event: MouseEvent) => {
+          this.firePointClick(point, index, event);
+        });
     });
 
     if (this.context.animate) {

@@ -214,8 +214,6 @@ export class BubbleChart extends BaseSeries {
           .attr('fill-opacity', Math.min((this.config.fillOpacity ?? 0.5) + 0.3, 1));
         target.style.filter = 'drop-shadow(0 2px 6px rgba(0,0,0,0.3))';
         this.startHover(target, event);
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
         if (this.config.enableMouseTracking === false) return;
@@ -228,8 +226,6 @@ export class BubbleChart extends BaseSeries {
         const i = this.drawnPoints.indexOf(d);
         this.hovered = null;
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
         const i = this.drawnPoints.indexOf(d);

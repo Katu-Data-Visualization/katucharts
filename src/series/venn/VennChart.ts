@@ -315,7 +315,6 @@ export class VennChart extends BaseSeries {
           index: idx, series: this, event,
           plotX: d.labelX, plotY: d.labelY,
         });
-        d.data?.events?.mouseOver?.call(d.data, event);
       })
       .on('mouseout', (event: MouseEvent, d: RegionDatum) => {
         const idx = regions.indexOf(d);
@@ -334,7 +333,6 @@ export class VennChart extends BaseSeries {
           point: { name: d.name, y: d.value, value: d.value, sets: d.sets },
           index: idx, series: this, event,
         });
-        d.data?.events?.mouseOut?.call(d.data, event);
       })
       .on('click', (event: MouseEvent, d: RegionDatum) => {
         const idx = regions.indexOf(d);

@@ -135,7 +135,7 @@ export class CircosHeatmapChart extends BaseSeries {
         }
 
         if (this.config.enableMouseTracking !== false) {
-          this.attachCellEvents(cell, row, ri, ci, columns[ci], val, cx, cy, nCols);
+          this.attachCellEvents(cell, row, ri, ci, columns[ci], val, nCols);
         }
       }
     }
@@ -230,8 +230,6 @@ export class CircosHeatmapChart extends BaseSeries {
     colIdx: number,
     colName: string,
     value: number,
-    cx: number,
-    cy: number,
     nCols: number,
   ): void {
     const cellIndex = rowIdx * nCols + colIdx;
@@ -246,7 +244,7 @@ export class CircosHeatmapChart extends BaseSeries {
           point: { name: colName, row: row.id, y: value, rowIndex: rowIdx, colIndex: colIdx },
           index: cellIndex,
           series: this, event,
-          plotX: cx, plotY: cy,
+          ...this.pointerPosition(event),
         });
       })
       .on('mouseout', (event: MouseEvent) => {

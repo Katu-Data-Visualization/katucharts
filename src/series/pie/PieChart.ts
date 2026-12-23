@@ -291,8 +291,6 @@ export class PieChart extends BaseSeries {
             point: d.data, index: i, series: self, event,
             plotX: cx + centroid[0], plotY: cy + centroid[1],
           });
-          d.data.events?.mouseOver?.call(d.data, event);
-          self.config.point?.events?.mouseOver?.call(d.data, event);
         })
         .on('mouseout', function(event: MouseEvent, d: any) {
           const target = select(this);
@@ -308,8 +306,6 @@ export class PieChart extends BaseSeries {
             .attr('opacity', self.config.opacity ?? 1);
 
           self.context.events.emit('point:mouseout', { point: d.data, index: i, series: self, event });
-          d.data.events?.mouseOut?.call(d.data, event);
-          self.config.point?.events?.mouseOut?.call(d.data, event);
         })
         .on('click', function(event: MouseEvent, d: any) {
           const i = pieData.indexOf(d);
@@ -965,7 +961,6 @@ export class FunnelChart extends BaseSeries {
             point: d, index: srcIndex, series: this, event,
             plotX: centerX, plotY: y + height / 2,
           });
-          d.events?.mouseOver?.call(d, event);
         }).on('mouseout', (event: MouseEvent) => {
           el.transition('move').duration(HOVER_DURATION).ease(EASE_HOVER)
             .attr('transform', '')
@@ -973,7 +968,6 @@ export class FunnelChart extends BaseSeries {
           segments.forEach(s => s.interrupt('highlight'));
           segments.forEach(s => s.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1));
           this.context.events.emit('point:mouseout', { point: d, index: srcIndex, series: this, event });
-          d.events?.mouseOut?.call(d, event);
         }).on('click', (event: MouseEvent) => {
           this.firePointClick(d, srcIndex, event);
         });

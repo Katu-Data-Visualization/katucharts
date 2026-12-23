@@ -82,6 +82,17 @@ export class TreemapChart extends BaseSeries {
     super(config);
   }
 
+  protected viewState(): object {
+    return { currentRoot: this.currentRoot };
+  }
+
+  /** Height taken from the top of a drilled treemap when the breadcrumbs have no room above the plot. */
+  private breadcrumbStrip(): number {
+    const breadcrumbs = (this.config as any).breadcrumbs;
+    if (breadcrumbs?.position?.y !== undefined) return 0;
+    return this.context.plotArea.y < 28 ? 22 : 0;
+  }
+
   render(): void {
     const { plotArea, colors } = this.context;
     const animate = this.context.animate;
@@ -137,12 +148,17 @@ export class TreemapChart extends BaseSeries {
     /** The layout needs its root at depth 0, which a node drilled into is not. */
     const rootDepth = renderNode.depth;
     renderNode.each((node: any) => { node.depth -= rootDepth; });
+    const top = renderNode !== root ? this.breadcrumbStrip() : 0;
     treemap()
-      .size([plotArea.width, plotArea.height])
+      .size([plotArea.width, plotArea.height - top])
       .tile(resolvedTile)
       .padding(1)
       (renderNode);
-    renderNode.each((node: any) => { node.depth += rootDepth; });
+    renderNode.each((node: any) => {
+      node.depth += rootDepth;
+      node.y0 += top;
+      node.y1 += top;
+    });
 
     const leaves = (allowTraversing && !interactByLeaf)
       ? (renderNode.children || renderNode.leaves())
@@ -245,10 +261,9 @@ export class TreemapChart extends BaseSeries {
 
           const i = leaves.indexOf(d);
           this.context.events.emit('point:mouseover', {
-            point: d.data, index: i, series: this, event,
+            point: { ...d.data, value: d.value }, index: i, series: this, event,
             plotX: (d.x0 + d.x1) / 2, plotY: (d.y0 + d.y1) / 2,
           });
-          d.data.events?.mouseOver?.call(d.data, event);
         })
         .on('mouseout', (event: MouseEvent, d: any) => {
           const target = select(event.currentTarget as SVGRectElement);
@@ -260,7 +275,6 @@ export class TreemapChart extends BaseSeries {
           cells.transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
 
           this.context.events.emit('point:mouseout', { point: d.data, index: i, series: this, event });
-          d.data.events?.mouseOut?.call(d.data, event);
         })
         .on('click', (event: MouseEvent, d: any) => {
           const i = leaves.indexOf(d);
@@ -290,7 +304,7 @@ export class TreemapChart extends BaseSeries {
     const breadcrumbsCfg = (this.config as any).breadcrumbs || {};
     const position = breadcrumbsCfg.position || {};
     const bx = position.x ?? 0;
-    const by = position.y ?? -20;
+    const by = position.y ?? (this.breadcrumbStrip() ? 11 : -20);
     const separator = breadcrumbsCfg.separator ?? ' / ';
     const style = breadcrumbsCfg.style || {};
     const fontSize = (style.fontSize as string) || '11px';

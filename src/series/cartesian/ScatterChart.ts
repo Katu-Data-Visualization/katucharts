@@ -250,8 +250,6 @@ export class ScatterChart extends BaseSeries {
         if (hoverLineWidth !== undefined) tween.style('stroke-width', String(hoverLineWidth));
 
         this.startHover(target, event);
-        d.events?.mouseOver?.call(d, event);
-        this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
         if (this.config.enableMouseTracking === false) return;
@@ -269,8 +267,6 @@ export class ScatterChart extends BaseSeries {
 
         this.hovered = null;
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-        d.events?.mouseOut?.call(d, event);
-        this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
         if (this.firePointClick(d, this.drawnPoints.indexOf(d), event)) {

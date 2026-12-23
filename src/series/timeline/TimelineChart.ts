@@ -451,8 +451,6 @@ export class TimelineChart extends BaseSeries {
 
   private attachNodeEvents(node: TimelineNode): void {
     if (this.config.enableMouseTracking === false) return;
-    const pointEvents = node.point.events || {};
-    const seriesPointEvents = this.config.point?.events || {};
 
     node.group
       .style('cursor', this.config.cursor || 'pointer')
@@ -464,16 +462,12 @@ export class TimelineChart extends BaseSeries {
           point: node.point, index: node.index, series: this, event,
           plotX: node.cx, plotY: node.cy,
         });
-        pointEvents.mouseOver?.call(node.point, event);
-        seriesPointEvents.mouseOver?.call(node.point, event);
       })
       .on('mouseout', (event: MouseEvent) => {
         this.bumpMarker(node, node.radius);
         node.group.style('filter', '');
         this.restoreOpacity();
         this.context.events.emit('point:mouseout', { point: node.point, index: node.index, series: this, event });
-        pointEvents.mouseOut?.call(node.point, event);
-        seriesPointEvents.mouseOut?.call(node.point, event);
       })
       .on('click', (event: MouseEvent) => {
         this.firePointClick(node.point, node.index, event);

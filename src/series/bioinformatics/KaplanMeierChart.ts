@@ -160,6 +160,9 @@ export class KaplanMeierChart extends BaseSeries {
             this.context.events.emit('point:mouseout', {
               point: d, index: data.indexOf(d), series: this, event,
             });
+          })
+          .on('click', (event: MouseEvent) => {
+            this.firePointClick(d, data.indexOf(d), event);
           });
       }
     }

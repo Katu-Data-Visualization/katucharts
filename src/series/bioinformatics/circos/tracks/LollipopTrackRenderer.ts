@@ -65,7 +65,7 @@ export function renderLollipopTrack(
           opts.events.emit('point:mouseover', {
             point: { name: d.label || d.chr, x: d.start, y: d.value, custom: d },
             index: i, series: opts.seriesRef, event,
-            plotX: 0, plotY: 0,
+            ...opts.seriesRef.pointerPosition(event),
           });
         })
         .on('mouseout', (event: MouseEvent) => {
@@ -74,6 +74,9 @@ export function renderLollipopTrack(
             point: { name: d.label || d.chr, x: d.start, y: d.value },
             index: i, series: opts.seriesRef, event,
           });
+        })
+        .on('click', (event: MouseEvent) => {
+          opts.seriesRef.firePointClick({ name: d.label || d.chr, x: d.start, y: d.value, custom: d }, i, event);
         });
     }
   }

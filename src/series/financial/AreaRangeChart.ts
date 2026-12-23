@@ -2,6 +2,7 @@ import { BaseSeries } from '../BaseSeries';
 import { area as d3area, line as d3line, curveLinear, curveCatmullRom, type CurveFactory } from 'd3-shape';
 import type { InternalSeriesConfig } from '../../types/options';
 import { ENTRY_DURATION, EASE_ENTRY } from '../../core/animationConstants';
+import { HoverManager } from '../../interaction/HoverManager';
 import { isGradientColor, resolveFillPaint } from '../../utils/gradient';
 
 export class AreaRangeChart extends BaseSeries {
@@ -121,6 +122,28 @@ export class AreaRangeChart extends BaseSeries {
     }
 
     this.setupHoverMarkers(validData, xVal, lowVal, highVal, baseColor);
+    /** A band linked to a line only accompanies it: the line takes the hover. */
+    if (this.config.enableMouseTracking !== false && !this.config.linkedTo) {
+      new HoverManager({
+        series: this,
+        group: this.group,
+        data: validData,
+        xAxis,
+        yAxis,
+        plotArea,
+        events: this.context.events,
+        haloSize: 0,
+        haloOpacity: 0,
+        markerRadius: 0,
+        hoverRadius: 0,
+        hoverLineWidth: 0,
+        cursor: this.config.cursor || 'pointer',
+        lineWidthPlus: 0,
+        baseLineWidth: lineWidth,
+        getY: (d: any) => d.high ?? d.y,
+        getColor: () => baseColor,
+      });
+    }
   }
 
   /**

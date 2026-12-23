@@ -348,7 +348,7 @@ export class PhyloTreeChart extends BaseSeries {
         this.context.events.emit('point:mouseover', {
           point: { name: d.data.name, custom: d.data.custom } as PointOptions,
           index: i, series: this, event,
-          plotX: 0, plotY: 0,
+          ...this.pointerPosition(event),
         });
       })
       .on('mouseout', (event: MouseEvent, d: any) => {

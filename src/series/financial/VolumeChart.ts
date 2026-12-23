@@ -94,7 +94,6 @@ export class VolumeChart extends BaseSeries {
               point: d, index: i, series: this, event,
               plotX: inverted ? yTop : cx, plotY: inverted ? cx : yTop,
             });
-            d.events?.mouseOver?.call(d, event);
           })
           .on('mouseout', (event: MouseEvent) => {
             rect.transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
@@ -106,7 +105,6 @@ export class VolumeChart extends BaseSeries {
             this.context.events.emit('point:mouseout', {
               point: d, index: i, series: this, event,
             });
-            d.events?.mouseOut?.call(d, event);
           })
           .on('click', (event: MouseEvent) => {
             this.firePointClick(d, i, event);

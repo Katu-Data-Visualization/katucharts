@@ -5,6 +5,7 @@
  */
 
 import { hierarchy, stratify, tree, cluster } from 'd3-hierarchy';
+import { select } from 'd3-selection';
 import { linkHorizontal, linkVertical } from 'd3-shape';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
@@ -223,6 +224,25 @@ export class TreegraphChart extends BaseSeries {
       .attr('fill', (d: any) => markerFill ?? d.__color)
       .attr('stroke', (d: any) => markerFill ? d.__color : this.autoBorderColor())
       .attr('stroke-width', markerLineWidth ?? 1);
+
+    if (this.config.enableMouseTracking !== false) {
+      const indexOf = (d: any) => rawData.findIndex(row => String(row.id) === String(d.data?.id));
+      nodeGroup.selectAll<SVGCircleElement, any>('circle')
+        .style('cursor', this.config.cursor || 'pointer')
+        .on('mouseover', (event: MouseEvent, d: any) => {
+          select(event.currentTarget as SVGCircleElement).attr('r', nodeRadius + 2);
+          this.context.events.emit('point:mouseover', {
+            point: d.data, index: indexOf(d), series: this, event, plotX: nodeX(d), plotY: nodeY(d),
+          });
+        })
+        .on('mouseout', (event: MouseEvent, d: any) => {
+          select(event.currentTarget as SVGCircleElement).attr('r', nodeRadius);
+          this.context.events.emit('point:mouseout', { point: d.data, index: indexOf(d), series: this, event });
+        })
+        .on('click', (event: MouseEvent, d: any) => {
+          this.firePointClick(d.data, indexOf(d), event);
+        });
+    }
 
     if (labelsEnabled) {
       /**

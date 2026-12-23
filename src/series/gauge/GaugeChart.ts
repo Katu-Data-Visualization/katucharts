@@ -142,7 +142,6 @@ export class GaugeChart extends BaseSeries {
             point: this.data[0], index: 0, series: this, event,
             plotX: cx, plotY: cy,
           });
-          this.data[0]?.events?.mouseOver?.call(this.data[0], event);
         })
         .on('mouseout', (event: MouseEvent) => {
           needle.interrupt('hover')
@@ -150,7 +149,6 @@ export class GaugeChart extends BaseSeries {
             .attr('stroke-width', baseStrokeWidth);
           needle.style('filter', 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))');
           this.context.events.emit('point:mouseout', { point: this.data[0], index: 0, series: this, event });
-          this.data[0]?.events?.mouseOut?.call(this.data[0], event);
         })
         .on('click', (event: MouseEvent) => {
           if (this.data[0]) this.firePointClick(this.data[0], 0, event);
@@ -508,7 +506,6 @@ export class SolidGaugeChart extends BaseSeries {
             point: d, index: idx, series: this, event,
             plotX: cx, plotY: cy,
           });
-          d?.events?.mouseOver?.call(d, event);
         })
         .on('mouseout', (event: MouseEvent) => {
           valPath.interrupt('hover')
@@ -516,7 +513,6 @@ export class SolidGaugeChart extends BaseSeries {
             .attr('d', valArcGen.startAngle(startAngle).endAngle(valueAngle)({}) as string);
           valPath.style('filter', '');
           this.context.events.emit('point:mouseout', { point: d, index: idx, series: this, event });
-          d?.events?.mouseOut?.call(d, event);
         })
         .on('click', (event: MouseEvent) => {
           if (d) this.firePointClick(d, idx, event);
