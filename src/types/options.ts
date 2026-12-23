@@ -334,6 +334,8 @@ export interface AxisOptions {
     rotation?: number;
     x?: number;
     y?: number;
+    /** Draw every total, even those that print over each other. */
+    allowOverlap?: boolean;
   };
   breaks?: { from?: number; to?: number; breakSize?: number; repeat?: number }[];
   scrollbar?: { enabled?: boolean; barBackgroundColor?: string; barBorderColor?: string; barBorderWidth?: number; buttonBackgroundColor?: string; buttonBorderColor?: string; buttonBorderWidth?: number; rifleColor?: string; trackBackgroundColor?: string; trackBorderColor?: string; trackBorderWidth?: number };

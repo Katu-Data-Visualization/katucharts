@@ -175,3 +175,34 @@ export function fitTextToWidth(text: string, maxWidth: number, fontPx: number, f
   }
   return chars.slice(0, lo).join('').trimEnd() + '\u2026';
 }
+
+/** Room for the export button at the right end of a title, and as much at the left of a centred one. */
+const EXPORT_BUTTON_ROOM = 42;
+
+/** The width a title or subtitle may take before it wraps: clear of the export button, unless the page says otherwise. */
+export function titleTextWidth(
+  options: { exporting?: { enabled?: boolean; buttons?: { contextButton?: { enabled?: boolean } } } },
+  title: { widthAdjust?: number; align?: string },
+  chartWidth: number
+): number {
+  if (title.widthAdjust !== undefined) return chartWidth + title.widthAdjust;
+  const { exporting } = options;
+  if (exporting?.enabled === false || exporting?.buttons?.contextButton?.enabled === false) return chartWidth - 44;
+  return chartWidth - (title.align === 'left' ? EXPORT_BUTTON_ROOM + 10 : EXPORT_BUTTON_ROOM * 2);
+}
+
+/** How many lines a text takes when it wraps between words at `maxWidth`. */
+export function wrappedLineCount(text: string, maxWidth: number, fontPx: number, fontWeight: string = 'normal'): number {
+  let lines = 1;
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && measureTextWidth(next, fontPx, fontWeight) > maxWidth) {
+      lines++;
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  return lines;
+}

@@ -28,13 +28,11 @@ export const defaultOptions: KatuChartsOptions = {
     align: 'center',
     margin: 15,
     style: { fontSize: '18px', fontWeight: 'bold' },
-    widthAdjust: -44,
   },
   subtitle: {
     text: undefined,
     align: 'center',
     style: { fontSize: '12px' },
-    widthAdjust: -44,
   },
   xAxis: {
     type: 'linear',
@@ -294,7 +292,7 @@ export const defaultOptions: KatuChartsOptions = {
             symbolHeight: 8,
           },
           yAxis: {
-            title: { text: null },
+            title: { style: { fontSize: '10px' } },
             labels: { style: { fontSize: '9px' } },
           },
           xAxis: {
@@ -338,6 +336,7 @@ export const defaultOptions: KatuChartsOptions = {
         condition: { maxWidth: 260 },
         chartOptions: {
           subtitle: { text: null },
+          yAxis: { title: { text: null } },
           legend: { enabled: false },
           credits: { enabled: false },
           plotOptions: {

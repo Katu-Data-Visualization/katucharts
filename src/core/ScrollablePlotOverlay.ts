@@ -139,7 +139,8 @@ export function createFixedAxisOverlay(ctx: ScrollableOverlayContext): SVGSVGEle
     (g as SVGElement).style.visibility = 'hidden';
     const clone = g.cloneNode(true) as SVGGElement;
     (clone as SVGElement).style.visibility = 'visible';
-    const xShift = (chartWidth - overlayWidth) / 2;
+    /** Titles are laid out for the visible width, so only a scroll bar is left to make up for. */
+    const xShift = (Math.min(chartWidth, scrollableOuterWidth) - overlayWidth) / 2;
     if (xShift !== 0) {
       clone.setAttribute('transform', `translate(${-xShift}, 0)`);
     }
@@ -178,9 +179,11 @@ export function createFixedAxisOverlay(ctx: ScrollableOverlayContext): SVGSVGEle
     const leftBandWidth = plotOffsetX + 5;
     const bgRect = document.createElementNS(SVG_NS, 'rect');
     bgRect.setAttribute('x', '0');
-    bgRect.setAttribute('y', '0');
+    /** Only beside the plot: the title above it is pinned and reaches over this band. */
+    const leftBandTop = Math.min(lastTextBottom, plotOffsetY);
+    bgRect.setAttribute('y', leftBandTop.toString());
     bgRect.setAttribute('width', leftBandWidth.toString());
-    bgRect.setAttribute('height', overlayHeight.toString());
+    bgRect.setAttribute('height', (overlayHeight - leftBandTop).toString());
     bgRect.setAttribute('fill', `url(#${gradientIdPrefix}-left)`);
     overlay.appendChild(bgRect);
 
@@ -246,16 +249,17 @@ export function createFixedAxisOverlay(ctx: ScrollableOverlayContext): SVGSVGEle
   }
 
   /**
-   * Pin heatmap color axis in the overlay, centered in the visible area.
+   * Pin a horizontal heatmap color axis in the overlay; it is drawn centered in the visible
+   * area. A vertical one stands beside the plot and scrolls with it.
    */
-  const colorAxisGroups = mainSvg.querySelectorAll('.katucharts-color-axis');
+  const colorAxisGroups = options.legend?.layout === 'vertical' ? [] : mainSvg.querySelectorAll('.katucharts-color-axis');
   colorAxisGroups.forEach(caG => {
     (caG as SVGElement).style.visibility = 'hidden';
     const clone = caG.cloneNode(true) as SVGGElement;
     (clone as SVGElement).style.visibility = 'visible';
     const wrapper = document.createElementNS(SVG_NS, 'g') as SVGGElement;
-    const wrapperX = overlayWidth / 2 - layout.plotArea.width / 2;
-    wrapper.setAttribute('transform', `translate(${wrapperX},${plotOffsetY})`);
+    const yShift = useVerticalScroll ? chartHeight - overlayHeight : 0;
+    wrapper.setAttribute('transform', `translate(${plotOffsetX},${plotOffsetY - yShift})`);
     wrapper.appendChild(clone);
     overlay.appendChild(wrapper);
   });

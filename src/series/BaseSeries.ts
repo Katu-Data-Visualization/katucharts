@@ -24,6 +24,8 @@ import { DEFAULT_CHART_TEXT_SIZE, readableTextColor, parseFontSizePx, measureTex
 export interface SeriesContext {
   plotArea: PlotArea;
   chartWidth?: number;
+  /** The part of `chartWidth` on screen, when the plot scrolls sideways. */
+  visibleWidth?: number;
   xAxis: AxisInstance;
   yAxis: AxisInstance;
   colorIndex: number;

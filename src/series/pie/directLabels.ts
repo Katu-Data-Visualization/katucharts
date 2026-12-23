@@ -150,6 +150,14 @@ export function wrapLabelLines(
     lines.push(`${rest.slice(0, fits).trimEnd()}…`);
   }
 
+  /** One long word cannot wrap: it is shortened, or the edge of the chart would cut it. */
+  for (let i = 0; i < lines.length; i++) {
+    if (measureLabel(lines[i], m) <= maxWidth) continue;
+    let length = lines[i].length - 1;
+    while (length > 1 && measureLabel(`${lines[i].slice(0, length)}…`, m) > maxWidth) length--;
+    lines[i] = `${lines[i].slice(0, length)}…`;
+  }
+
   textEl.text(null);
   const startDy = -((lines.length - 1) / 2) * m.lineHeight;
   lines.forEach((ln, i) => {

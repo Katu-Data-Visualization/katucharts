@@ -3,7 +3,7 @@
  */
 
 import type { InternalConfig, PlotArea } from '../types/options';
-import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
+import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth, titleTextWidth, wrappedLineCount } from '../utils/chartText';
 import { NO_AXES_TYPES } from '../core/chartTypes';
 import { Legend, LEGEND_MAX_GRID_ROWS } from '../components/Legend';
 import { formatLinearTick, idealTickCount, niceTicks } from '../axis/Axis';
@@ -50,6 +50,9 @@ export interface LayoutResult {
 }
 
 export class LayoutEngine {
+  /** The width on screen, for a chart whose plot scrolls sideways: its texts must fit in there. */
+  visibleWidth?: number;
+
   compute(config: InternalConfig, chartWidth: number, chartHeight: number, sideSpace?: SideSpace): LayoutResult {
     const spacing = this.getSpacing(config);
     let top = spacing.top;
@@ -57,15 +60,14 @@ export class LayoutEngine {
     const left = spacing.left;
     const right = spacing.right;
 
-    const titleWidthAdjust = config.title?.widthAdjust ?? -44;
-    const titleAvailableWidth = chartWidth + titleWidthAdjust;
+    const textWidth = Math.min(chartWidth, this.visibleWidth ?? chartWidth);
     const titleStyle = config.title?.style?.fontSize ? config.title.style : { ...config.title?.style, fontSize: '18px' };
     const titleTextHeight = config.title?.text
-      ? this.estimateWrappedTextHeight(config.title.text, titleStyle, titleAvailableWidth)
+      ? this.estimateWrappedTextHeight(config.title.text, titleStyle, titleTextWidth(config, config.title, textWidth), 'bold')
       : 0;
     const titleMargin = config.title?.margin ?? 8;
     const subtitleTextHeight = config.subtitle?.text
-      ? this.estimateWrappedTextHeight(config.subtitle.text, config.subtitle.style, titleAvailableWidth)
+      ? this.estimateWrappedTextHeight(config.subtitle.text, config.subtitle.style, titleTextWidth(config, config.subtitle, textWidth))
       : 0;
 
     if (titleTextHeight > 0) {
@@ -114,7 +116,7 @@ export class LayoutEngine {
      */
     const captionPlain = config.caption?.text ? stripHtmlTags(config.caption.text) : '';
     const captionTextHeight = captionPlain
-      ? this.estimateWrappedTextHeight(captionPlain, config.caption?.style, chartWidth - 24)
+      ? this.estimateWrappedTextHeight(captionPlain, config.caption?.style, textWidth - 24)
       : 0;
     if (captionTextHeight > 0) {
       bottom += captionTextHeight + 8;
@@ -174,6 +176,10 @@ export class LayoutEngine {
       && isHeatmapColorAxisShown(config.legend, (s as any).colorAxis));
     if (heatmap && config.legend?.layout === 'vertical') {
       colorAxisRightWidth = Math.max(55, heatmapColorAxisWidth((heatmap as any).colorAxis, heatmap._processedData || []));
+      /** A right margin the page set is the room it left for the scale, not room to add to. */
+      if (config.chart.margin !== undefined || config.chart.marginRight !== undefined) {
+        colorAxisRightWidth = Math.max(0, colorAxisRightWidth - right);
+      }
     } else if (heatmap) {
       const { margin, marginBottom, spacingBottom } = config.chart;
       if (margin !== undefined || marginBottom !== undefined || spacingBottom !== undefined) {
@@ -240,7 +246,7 @@ export class LayoutEngine {
       titleArea: {
         x: spacing.left,
         y: spacing.top,
-        width: chartWidth - spacing.left - spacing.right,
+        width: textWidth - spacing.left - spacing.right,
         height: titleTextHeight + titleMargin,
       },
       /**
@@ -251,7 +257,7 @@ export class LayoutEngine {
       subtitleArea: {
         x: spacing.left,
         y: spacing.top + (titleTextHeight > 0 ? titleTextHeight + 3 : 0),
-        width: chartWidth - spacing.left - spacing.right,
+        width: textWidth - spacing.left - spacing.right,
         height: subtitleTextHeight,
       },
       legendArea: isSideLegend
@@ -271,7 +277,7 @@ export class LayoutEngine {
       captionArea: {
         x: spacing.left,
         y: chartHeight - spacing.bottom - captionTextHeight,
-        width: chartWidth - spacing.left - spacing.right,
+        width: textWidth - spacing.left - spacing.right,
         height: captionTextHeight,
       },
       colorAxisOffset,
@@ -323,7 +329,7 @@ export class LayoutEngine {
     return fontSize * 1.4;
   }
 
-  private estimateWrappedTextHeight(text: string, style?: Record<string, any>, availableWidth?: number): number {
+  private estimateWrappedTextHeight(text: string, style?: Record<string, any>, availableWidth?: number, defaultWeight = 'normal'): number {
     const fontSize = parseFontSizePx(style?.fontSize);
     const lineHeight = fontSize * 1.4;
     if (!availableWidth || availableWidth <= 0) return lineHeight;
@@ -331,7 +337,7 @@ export class LayoutEngine {
     const charsPerLine = Math.floor(availableWidth / avgCharWidth);
     if (charsPerLine <= 0) return lineHeight;
     const lines = Math.ceil(text.length / charsPerLine);
-    return lineHeight * Math.max(lines, 1);
+    return lineHeight * Math.max(lines, 1, wrappedLineCount(text, availableWidth, fontSize, String(style?.fontWeight ?? defaultWeight)));
   }
 
   private computeAutoFontSize(_itemCount: number, baseFontSize: string): string {
