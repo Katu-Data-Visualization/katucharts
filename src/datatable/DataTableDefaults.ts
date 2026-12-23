@@ -21,7 +21,6 @@ export const DATA_TABLE_DEFAULTS: DataTableOptions = {
 
   search: {
     enabled: false,
-    placeholder: 'Search...',
     debounceMs: 300,
     caseSensitive: false,
   },
@@ -112,7 +111,6 @@ export const DATA_TABLE_DEFAULTS: DataTableOptions = {
     enabled: false,
     method: 'GET',
     debounceMs: 300,
-    loadingText: 'Loading...',
   },
 
   style: {

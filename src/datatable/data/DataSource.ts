@@ -2,7 +2,7 @@
  * Data loading and normalization from various sources.
  */
 
-import type { DataTableOptions, ServerSideRequestParams, SortDirection } from '../../types/datatable-options';
+import type { DataTableOptions, ServerSideRequestParams } from '../../types/datatable-options';
 
 export interface DataSourceResult {
   data: any[];
@@ -26,20 +26,8 @@ export class DataSource {
     return { data: this.rawData, total: this.rawData.length };
   }
 
-  async load(): Promise<DataSourceResult> {
-    if (this.options.serverSide?.enabled && this.options.serverSide.url) {
-      return this.loadServerSide({
-        page: 1,
-        pageSize: this.options.pagination?.pageSize ?? 25,
-        sort: [],
-        filters: {},
-        search: '',
-      });
-    }
-    return this.loadSync();
-  }
-
-  async loadServerSide(params: ServerSideRequestParams): Promise<DataSourceResult> {
+  /** Request one page of rows. The result is returned, not stored, so a late response can be dropped. */
+  async loadServerSide(params: ServerSideRequestParams, signal?: AbortSignal): Promise<DataSourceResult> {
     const ss = this.options.serverSide!;
     const url = ss.url!;
     const method = ss.method ?? 'GET';
@@ -56,12 +44,14 @@ export class DataSource {
       for (const [k, v] of Object.entries(mappedParams as Record<string, any>)) {
         qs.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
       }
-      response = await fetch(`${url}?${qs.toString()}`, { method, headers });
+      const separator = url.includes('?') ? '&' : '?';
+      response = await fetch(`${url}${separator}${qs.toString()}`, { method, headers, signal });
     } else {
       response = await fetch(url, {
         method,
         headers,
         body: JSON.stringify(mappedParams),
+        signal,
       });
     }
 
@@ -73,10 +63,8 @@ export class DataSource {
     if (ss.responseMapper) {
       return ss.responseMapper(json);
     }
-    return {
-      data: json.data ?? json,
-      total: json.total ?? json.length ?? 0,
-    };
+    const data = Array.isArray(json) ? json : json?.data ?? [];
+    return { data, total: json?.total ?? data.length };
   }
 
   setData(data: any[]): DataSourceResult {
@@ -97,11 +85,18 @@ export class DataSource {
     }
   }
 
-  removeRow(index: number): any | undefined {
-    if (index >= 0 && index < this.rawData.length) {
-      return this.rawData.splice(index, 1)[0];
+  /** Remove one row by index, or every row matching a predicate; returns the removed records. */
+  removeRows(target: number | ((row: any) => boolean)): any[] {
+    if (typeof target !== 'function') {
+      return target >= 0 && target < this.rawData.length ? this.rawData.splice(target, 1) : [];
     }
-    return undefined;
+    const removed: any[] = [];
+    this.rawData = this.rawData.filter(row => {
+      if (!target(row)) return true;
+      removed.push(row);
+      return false;
+    });
+    return removed;
   }
 
   updateRow(index: number, data: Partial<any>): void {

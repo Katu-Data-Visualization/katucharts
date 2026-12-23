@@ -15,6 +15,7 @@ const THEME_VARS = [
 
 export interface PopoverHandle {
   element: HTMLElement;
+  anchor: HTMLElement;
   close(): void;
 }
 
@@ -30,6 +31,7 @@ export function openPopover(
       const value = cs.getPropertyValue(v);
       if (value) content.style.setProperty(v, value);
     }
+    content.style.colorScheme = cs.colorScheme;
   }
 
   content.style.position = 'fixed';
@@ -53,9 +55,12 @@ export function openPopover(
     if (!content.contains(e.target as Node) && !anchor.contains(e.target as Node)) handle.close();
   };
 
+  let closed = false;
   const handle: PopoverHandle = {
     element: content,
+    anchor,
     close() {
+      closed = true;
       content.remove();
       window.removeEventListener('scroll', position, true);
       window.removeEventListener('resize', position);
@@ -64,6 +69,7 @@ export function openPopover(
   };
 
   setTimeout(() => {
+    if (closed) return;
     window.addEventListener('scroll', position, true);
     window.addEventListener('resize', position);
     document.addEventListener('mousedown', onOutside);

@@ -11,12 +11,14 @@ import type { TableApi } from '../api/TableApi';
 import { makeRowApi } from '../api/TableApi';
 import type { TableHost } from '../api/TableApi';
 import { resolveCellValue } from '../columns/ColumnDef';
+import { toDate } from '../data/dates';
 
 export class CellRenderer {
   private theme: TableTheme;
   private formatters: Record<string, (value: any) => string>;
   private api: TableApi | null = null;
   private host: TableHost | null = null;
+  private selectionCells = new WeakSet<HTMLTableCellElement>();
 
   constructor(theme: TableTheme, formatters?: Record<string, (value: any) => string>) {
     this.theme = theme;
@@ -51,7 +53,7 @@ export class CellRenderer {
     if (userCellStyle) Object.assign(td.style, userCellStyle);
     if (col.cellStyle) {
       const custom = typeof col.cellStyle === 'function'
-        ? col.cellStyle.call({ value, row: row._data, column: col, rowIndex } as CellStyleContext)
+        ? col.cellStyle.call({ value, row: row._data, column: col, rowIndex } as CellStyleContext, value, row._data)
         : (col.cellStyle as CSSObject);
       Object.assign(td.style, custom);
     }
@@ -61,30 +63,43 @@ export class CellRenderer {
     const tooltip = this.computeTooltip(value, row._data, col);
     if (tooltip) td.title = tooltip;
 
+    this.renderContent(td, value, row, col, rowIndex);
+    tr.appendChild(td);
+    return td;
+  }
+
+  /** Whether the cell was drawn by a callback that asked if its row is selected. */
+  dependsOnSelection(td: HTMLTableCellElement): boolean {
+    return this.selectionCells.has(td);
+  }
+
+  renderContent(
+    td: HTMLTableCellElement,
+    value: any,
+    row: ProcessedRow,
+    col: InternalColumnDef,
+    rowIndex: number
+  ): void {
     /**
      * A `cell` callback wins and may return markup or a DOM node.
      */
     if (col.cell && this.api) {
       const ctx: CellContext = {
-        row: makeRowApi(this.host!, row),
+        row: makeRowApi(this.host!, row, () => this.selectionCells.add(td)),
         column: this.api.getColumn(col.id ?? col.field)!,
         table: this.api,
         getValue: () => value,
         renderValue: () => value,
       };
       const out = col.cell(ctx);
-      if (out instanceof Node) td.appendChild(out);
+      if (out instanceof Node) td.replaceChildren(out);
       else td.innerHTML = String(out ?? '');
-      tr.appendChild(td);
-      return td;
+      return;
     }
 
     const content = this.formatValue(value, row._data, col, rowIndex);
     if (col.type === 'html') td.innerHTML = content;
     else td.textContent = content;
-
-    tr.appendChild(td);
-    return td;
   }
 
   private formatValue(
@@ -97,7 +112,7 @@ export class CellRenderer {
 
     if (col.formatter) {
       const ctx: FormatterContext = { value, row: rowData, column: col, rowIndex };
-      return col.formatter.call(ctx);
+      return col.formatter.call(ctx, value, rowData);
     }
 
     if (col.type && this.formatters[col.type]) {
@@ -128,7 +143,7 @@ export class CellRenderer {
   }
 
   private defaultDateFormat(value: any): string {
-    const d = value instanceof Date ? value : new Date(value);
+    const d = toDate(value);
     if (isNaN(d.getTime())) return String(value);
     return d.toLocaleDateString();
   }

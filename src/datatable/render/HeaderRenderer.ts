@@ -11,6 +11,7 @@ import type { EventBus } from '../../core/EventBus';
 import type { TableApi, TableHost } from '../api/TableApi';
 import { ICONS } from './icons';
 import { openPopover, type PopoverHandle } from './popover';
+import { toDateInputValue } from '../data/dates';
 
 interface HeaderOptions {
   sortingEnabled: boolean;
@@ -18,6 +19,7 @@ interface HeaderOptions {
   filterPosition: string;
   resizingEnabled: boolean;
   selectionCheckbox: boolean;
+  selectAll: boolean;
   headerGroups?: HeaderGroupDefinition[];
   api?: TableApi | null;
   host?: TableHost | null;
@@ -28,7 +30,9 @@ export class HeaderRenderer {
   private events: EventBus;
   private lang: DataTableLangOptions;
   private thead: HTMLTableSectionElement | null = null;
+  private headerRow: HTMLTableRowElement | null = null;
   private filterRow: HTMLTableRowElement | null = null;
+  private popover: PopoverHandle | null = null;
   private resizing = false;
   private api: TableApi | null = null;
   private host: TableHost | null = null;
@@ -49,14 +53,14 @@ export class HeaderRenderer {
     columns: InternalColumnDef[],
     options: HeaderOptions
   ): HTMLTableSectionElement {
-    if (this.thead) this.thead.remove();
+    this.destroy();
     this.thead = document.createElement('thead');
     this.thead.className = 'katucharts-dt-header';
     this.api = options.api ?? null;
     this.host = options.host ?? null;
 
     if (options.headerGroups?.length) {
-      this.renderHeaderGroups(options.headerGroups, columns);
+      this.renderHeaderGroups(options.headerGroups, columns, options.selectionCheckbox);
     }
 
     const headerRow = document.createElement('tr');
@@ -66,7 +70,7 @@ export class HeaderRenderer {
     const visible = columns.filter(c => c._visible);
 
     if (options.selectionCheckbox) {
-      headerRow.appendChild(this.createCheckboxHeader());
+      headerRow.appendChild(this.createCheckboxHeader(options.selectAll));
     }
 
     for (const col of visible) {
@@ -74,6 +78,7 @@ export class HeaderRenderer {
     }
 
     this.thead.appendChild(headerRow);
+    this.headerRow = headerRow;
 
     if (options.filteringEnabled && options.filterPosition === 'header') {
       this.filterRow = this.createFilterRow(visible, options.selectionCheckbox);
@@ -100,7 +105,7 @@ export class HeaderRenderer {
     }
 
     const sortable = options.sortingEnabled && col.sortable;
-    if (col._sortDirection) th.classList.add('is-sorted');
+    this.applySortState(th, col);
 
     /**
      * A `header` callback owns its markup (including any sort button).
@@ -141,10 +146,40 @@ export class HeaderRenderer {
     if (col.headerTooltip) th.title = col.headerTooltip;
 
     if (options.resizingEnabled && col.resizable) {
-      th.appendChild(this.createResizeHandle(col, th));
+      th.appendChild(this.createResizeHandle(col));
     }
 
     return th;
+  }
+
+  /** The rows with one cell per visible column (after the checkbox cell). */
+  getColumnRows(): HTMLTableRowElement[] {
+    return [this.headerRow, this.filterRow].filter((row): row is HTMLTableRowElement => row !== null);
+  }
+
+  /** Show the columns' current sort without redrawing the header. */
+  updateSort(columns: InternalColumnDef[]): void {
+    for (const th of Array.from(this.headerRow?.cells ?? [])) {
+      const col = columns.find(c => c.field === th.getAttribute('data-field'));
+      if (!col) continue;
+      this.applySortState(th, col);
+      th.querySelector('.katucharts-dt-sort-icon')?.replaceWith(this.createSortIcon(col));
+    }
+  }
+
+  private applySortState(th: HTMLTableCellElement, col: InternalColumnDef): void {
+    th.classList.toggle('is-sorted', Boolean(col._sortDirection));
+    if (col._sortDirection) th.setAttribute('aria-sort', col._sortDirection === 'asc' ? 'ascending' : 'descending');
+    else th.removeAttribute('aria-sort');
+  }
+
+  /** Show filters that were set from code. A field being typed in is left alone. */
+  updateFilters(columns: InternalColumnDef[]): void {
+    for (const td of Array.from(this.filterRow?.cells ?? [])) {
+      const col = columns.find(c => c.field === td.getAttribute('data-field'));
+      if (!col?.filterable || td.contains(td.ownerDocument.activeElement)) continue;
+      td.replaceChildren(this.createFilterInput(col));
+    }
   }
 
   private createSortIcon(col: InternalColumnDef): HTMLSpanElement {
@@ -163,7 +198,7 @@ export class HeaderRenderer {
     return icon;
   }
 
-  private createResizeHandle(col: InternalColumnDef, th: HTMLTableCellElement): HTMLDivElement {
+  private createResizeHandle(col: InternalColumnDef): HTMLDivElement {
     const handle = document.createElement('div');
     handle.className = 'katucharts-dt-resize-handle';
 
@@ -178,14 +213,13 @@ export class HeaderRenderer {
         const delta = me.clientX - startX;
         const newWidth = Math.max(col.minWidth ?? 40, Math.min(col.maxWidth ?? 2000, startWidth + delta));
         col._computedWidth = newWidth;
-        th.style.width = `${newWidth}px`;
         this.events.emit('column:resizing', { field: col.field, width: newWidth });
       };
       const onUp = () => {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         setTimeout(() => { this.resizing = false; }, 50);
-        this.events.emit('column:resize', { field: col.field, width: col._computedWidth });
+        this.events.emit('column:resize', { field: col.field, column: col.field, width: col._computedWidth });
       };
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
@@ -194,9 +228,10 @@ export class HeaderRenderer {
     return handle;
   }
 
-  private createCheckboxHeader(): HTMLTableCellElement {
+  private createCheckboxHeader(selectAll: boolean): HTMLTableCellElement {
     const th = document.createElement('th');
     th.className = 'katucharts-dt-th katucharts-dt-checkbox-cell';
+    if (!selectAll) return th;
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.className = 'katucharts-dt-checkbox';
@@ -220,7 +255,13 @@ export class HeaderRenderer {
 
     for (const col of columns) {
       const td = document.createElement('td');
+      td.setAttribute('data-field', col.field);
+      if (col.pinned) {
+        td.classList.add('is-pinned');
+        td.style[col.pinned] = `${col._pinnedOffset}px`;
+      }
       if (col.filterable) td.appendChild(this.createFilterInput(col));
+      if (td.querySelector('.katucharts-dt-filter-range')) td.classList.add('katucharts-dt-filter-range-cell');
       row.appendChild(td);
     }
 
@@ -247,7 +288,7 @@ export class HeaderRenderer {
     input.type = 'text';
     input.className = 'katucharts-dt-input katucharts-dt-filter-input';
     input.placeholder = this.lang.filterPlaceholder ?? 'Filter…';
-    if (col._filterValue) input.value = col._filterValue;
+    if (col._filterValue != null) input.value = String(col._filterValue);
     input.addEventListener('input', () => {
       this.events.emit('filter:input', { field: col.field, value: input.value || null });
     });
@@ -268,10 +309,10 @@ export class HeaderRenderer {
     max.placeholder = this.lang.rangeMax ?? 'Max';
     max.className = 'katucharts-dt-input katucharts-dt-filter-input';
 
-    if (col._filterValue && typeof col._filterValue === 'object') {
-      if (col._filterValue.min != null) min.value = String(col._filterValue.min);
-      if (col._filterValue.max != null) max.value = String(col._filterValue.max);
-    }
+    const active = col._filterValue;
+    const bounds = active != null && typeof active === 'object' ? active : { min: active, max: active };
+    if (bounds.min != null) min.value = String(bounds.min);
+    if (bounds.max != null) max.value = String(bounds.max);
 
     const emit = () => {
       const val = (min.value || max.value)
@@ -291,7 +332,7 @@ export class HeaderRenderer {
     const input = document.createElement('input');
     input.type = 'date';
     input.className = 'katucharts-dt-input katucharts-dt-filter-input';
-    if (col._filterValue) input.value = col._filterValue;
+    input.value = toDateInputValue(col._filterValue);
     input.addEventListener('change', () => {
       this.events.emit('filter:input', { field: col.field, value: input.value || null });
     });
@@ -329,16 +370,17 @@ export class HeaderRenderer {
     const current = () => options.find(o =>
       o.value === col._filterValue || String(o.value) === String(col._filterValue)) ?? options[0];
     const renderLabel = () => {
-      btn.innerHTML = `<span>${current().label}</span>${ICONS.chevronDown}`;
+      const label = document.createElement('span');
+      label.textContent = current().label;
+      btn.innerHTML = ICONS.chevronDown;
+      btn.prepend(label);
     };
     renderLabel();
 
-    let popover: PopoverHandle | null = null;
-    const close = () => { popover?.close(); popover = null; };
-
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (popover) { close(); return; }
+      if (this.popover?.anchor === btn && this.popover.element.isConnected) { this.closePopover(); return; }
+      this.closePopover();
       const menu = document.createElement('div');
       menu.className = 'katucharts-dt-menu';
       for (const opt of options) {
@@ -349,12 +391,12 @@ export class HeaderRenderer {
         item.addEventListener('click', () => {
           col._filterValue = opt.value;
           renderLabel();
-          close();
+          this.closePopover();
           this.events.emit('filter:input', { field: col.field, value: opt.value });
         });
         menu.appendChild(item);
       }
-      popover = openPopover(btn, menu, { align: 'left' });
+      this.popover = openPopover(btn, menu, { align: 'left' });
     });
 
     wrapper.appendChild(btn);
@@ -377,7 +419,8 @@ export class HeaderRenderer {
     btn.style.justifyContent = 'space-between';
 
     const renderLabel = () => {
-      btn.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px">${ICONS.plusCircle}<span>${col.title ?? col.field}</span></span>`;
+      btn.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px">${ICONS.plusCircle}<span></span></span>`;
+      btn.querySelector('span > span')!.textContent = col.title ?? col.field;
       if (selected.size) {
         const badge = document.createElement('span');
         badge.className = 'katucharts-dt-facet-count';
@@ -387,12 +430,10 @@ export class HeaderRenderer {
     };
     renderLabel();
 
-    let popover: PopoverHandle | null = null;
-    const close = () => { popover?.close(); popover = null; };
-
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (popover) { close(); return; }
+      if (this.popover?.anchor === btn && this.popover.element.isConnected) { this.closePopover(); return; }
+      this.closePopover();
       const menu = document.createElement('div');
       menu.className = 'katucharts-dt-menu';
 
@@ -422,43 +463,45 @@ export class HeaderRenderer {
         menu.appendChild(item);
       }
 
-      popover = openPopover(btn, menu, { align: 'left' });
+      this.popover = openPopover(btn, menu, { align: 'left' });
     });
 
     wrapper.appendChild(btn);
     return wrapper;
   }
 
+  /** One spanning cell per run of neighbouring columns that belong to the same group. */
   private renderHeaderGroups(
     headerGroups: HeaderGroupDefinition[],
-    columns: InternalColumnDef[]
+    columns: InternalColumnDef[],
+    hasCheckbox: boolean
   ): void {
     if (!this.thead) return;
     const row = document.createElement('tr');
     row.className = 'katucharts-dt-header-row';
 
-    const visible = columns.filter(c => c._visible);
-    const assigned = new Set<string>();
-
-    for (const group of headerGroups) {
-      const span = group.columns.filter(f => visible.some(c => c.field === f)).length;
-      if (span === 0) continue;
+    const addCell = () => {
       const th = document.createElement('th');
       th.className = 'katucharts-dt-th';
-      th.colSpan = span;
+      row.appendChild(th);
+      return th;
+    };
+    if (hasCheckbox) addCell();
+
+    let previous: HeaderGroupDefinition | undefined;
+    let th: HTMLTableCellElement | null = null;
+    for (const col of columns.filter(c => c._visible)) {
+      const group = headerGroups.find(g => g.columns.includes(col.field));
+      if (th && group && group === previous) {
+        th.colSpan++;
+        continue;
+      }
+      th = addCell();
+      previous = group;
+      if (!group) continue;
       th.style.textAlign = 'center';
       th.textContent = group.title;
       if (group.style) Object.assign(th.style, group.style);
-      row.appendChild(th);
-      group.columns.forEach(f => assigned.add(f));
-    }
-
-    for (const col of visible) {
-      if (!assigned.has(col.field)) {
-        const th = document.createElement('th');
-        th.className = 'katucharts-dt-th';
-        row.appendChild(th);
-      }
     }
 
     this.thead.appendChild(row);
@@ -475,18 +518,25 @@ export class HeaderRenderer {
 
   updateSelectAllCheckbox(allSelected: boolean, someSelected: boolean): void {
     if (!this.thead) return;
-    const checkbox = this.thead.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const checkbox = this.thead.querySelector<HTMLInputElement>('.katucharts-dt-checkbox-cell > input');
     if (checkbox) {
       checkbox.checked = allSelected;
       checkbox.indeterminate = !allSelected && someSelected;
     }
   }
 
+  private closePopover(): void {
+    this.popover?.close();
+    this.popover = null;
+  }
+
   destroy(): void {
+    this.closePopover();
     if (this.thead) {
       this.thead.remove();
       this.thead = null;
     }
+    this.headerRow = null;
     this.filterRow = null;
   }
 }

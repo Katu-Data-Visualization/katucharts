@@ -11,7 +11,7 @@ import { openPopover, type PopoverHandle } from './popover';
 export class PaginationRenderer {
   private theme: TableTheme;
   private events: EventBus;
-  private container: HTMLDivElement | null = null;
+  private containers: HTMLDivElement[] = [];
   private lang: DataTableLangOptions;
   private pageSizePopover: PopoverHandle | null = null;
 
@@ -26,12 +26,21 @@ export class PaginationRenderer {
     this.lang = lang;
   }
 
-  render(parent: HTMLElement, pageInfo: PageInfo, options: PaginationOptions): HTMLDivElement {
-    if (this.container) this.container.remove();
-    this.closePageSizeMenu();
+  /** Draw the controls below the table area, above it, or both, as `options.position` asks. */
+  render(tableArea: HTMLElement, pageInfo: PageInfo, options: PaginationOptions, className = ''): void {
+    this.destroy();
+    const position = options.position ?? 'bottom';
+    if (position !== 'bottom') {
+      const top = this.createBar(pageInfo, options, className);
+      top.classList.add('katucharts-dt-footer--top');
+      tableArea.before(top);
+    }
+    if (position !== 'top') tableArea.after(this.createBar(pageInfo, options, className));
+  }
 
-    this.container = document.createElement('div');
-    this.container.className = 'katucharts-dt-footer';
+  private createBar(pageInfo: PageInfo, options: PaginationOptions, className: string): HTMLDivElement {
+    const container = document.createElement('div');
+    container.className = `katucharts-dt-footer ${className}`.trim();
 
     const leftSection = document.createElement('div');
     leftSection.className = 'katucharts-dt-footer-section';
@@ -70,10 +79,10 @@ export class PaginationRenderer {
       rightSection.appendChild(this.createIconButton(ICONS.chevronsRight, pageInfo.totalPages, pageInfo.page >= pageInfo.totalPages, 'Last page'));
     }
 
-    this.container.appendChild(leftSection);
-    this.container.appendChild(rightSection);
-    parent.appendChild(this.container);
-    return this.container;
+    container.appendChild(leftSection);
+    container.appendChild(rightSection);
+    this.containers.push(container);
+    return container;
   }
 
   private createButton(page: number, disabled: boolean, active: boolean, ariaLabel?: string): HTMLButtonElement {
@@ -117,7 +126,9 @@ export class PaginationRenderer {
     btn.innerHTML = `<span>${currentSize}</span>${ICONS.chevronsUpDown}`;
 
     btn.addEventListener('click', () => {
-      if (this.pageSizePopover) { this.closePageSizeMenu(); return; }
+      const isOpen = this.pageSizePopover?.anchor === btn && this.pageSizePopover.element.isConnected;
+      this.closePageSizeMenu();
+      if (isOpen) return;
       const menu = document.createElement('div');
       menu.className = 'katucharts-dt-menu';
       menu.style.minWidth = '72px';
@@ -163,12 +174,9 @@ export class PaginationRenderer {
       .replace('{total}', String(info.totalRows));
   }
 
-  update(pageInfo: PageInfo, options: PaginationOptions, parent: HTMLElement): void {
-    this.render(parent, pageInfo, options);
-  }
-
   destroy(): void {
     this.closePageSizeMenu();
-    if (this.container) { this.container.remove(); this.container = null; }
+    for (const container of this.containers) container.remove();
+    this.containers = [];
   }
 }

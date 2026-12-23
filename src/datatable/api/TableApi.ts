@@ -12,6 +12,7 @@ import type {
   InternalColumnDef, SortDirection, PageInfo, ProcessedRow,
   ColumnApi, RowApi, TableApi,
 } from '../../types/datatable-options';
+import { findColumn, resolveCellValue } from '../columns/ColumnDef';
 
 export interface TableHost {
   getInternalColumns(): InternalColumnDef[];
@@ -24,8 +25,8 @@ export interface TableHost {
   setColumnFilter(field: string, value: any): void;
   isColumnVisible(field: string): boolean;
   setColumnVisible(field: string, visible: boolean): void;
-  isRowSelected(index: number): boolean;
-  setRowSelected(index: number, selected: boolean): void;
+  isRecordSelected(record: any): boolean;
+  setRecordSelected(record: any, selected: boolean): void;
   isAllPageSelected(): boolean;
   isSomePageSelected(): boolean;
   toggleAllPageSelected(selected: boolean): void;
@@ -54,16 +55,24 @@ function makeColumnApi(host: TableHost, col: InternalColumnDef): ColumnApi {
   };
 }
 
-export function makeRowApi(host: TableHost, row: ProcessedRow): RowApi {
+/** `onSelectionRead` reports that a cell's content depends on whether its row is selected. */
+export function makeRowApi(host: TableHost, row: ProcessedRow, onSelectionRead?: () => void): RowApi {
+  const getValue = (columnId: string) => {
+    const col = findColumn(host.getInternalColumns(), columnId);
+    return col ? resolveCellValue(row._data, col) : row._data[columnId];
+  };
   return {
-    id: String(row._originalIndex),
+    id: row._rowId ?? String(row._originalIndex),
     index: row._originalIndex,
     original: row._data,
-    getValue: (columnId: string) => row._data[columnId],
-    renderValue: (columnId: string) => row._data[columnId],
-    getIsSelected: () => host.isRowSelected(row._originalIndex),
+    getValue,
+    renderValue: getValue,
+    getIsSelected: () => {
+      onSelectionRead?.();
+      return host.isRecordSelected(row._data);
+    },
     toggleSelected: (selected?: boolean) =>
-      host.setRowSelected(row._originalIndex, selected ?? !host.isRowSelected(row._originalIndex)),
+      host.setRecordSelected(row._data, selected ?? !host.isRecordSelected(row._data)),
   };
 }
 
