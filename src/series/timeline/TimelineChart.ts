@@ -36,6 +36,9 @@ interface TimelineNode {
   marker: any;
 }
 
+/** Line height of the labels, in font sizes. */
+const LABEL_LINE_HEIGHT = 1.28;
+
 /** Least distance between neighbouring labels. */
 const LABEL_GAP = 8;
 
@@ -155,6 +158,12 @@ export class TimelineChart extends BaseSeries {
 
   private clampLabelStart(start: number, width: number): number {
     return Math.max(0, Math.min(start, this.context.plotArea.width - width));
+  }
+
+  /** Middle of a label beside its node, moved so that the first and last lines stay in the plot. */
+  private clampLabelMiddle(middle: number, textHeight: number): number {
+    const half = textHeight / 2 + this.labelFrame();
+    return Math.max(half, Math.min(middle, this.context.plotArea.height - half));
   }
 
   private labelFontPx(): number {
@@ -325,14 +334,14 @@ export class TimelineChart extends BaseSeries {
 
     const style = dlCfg.style || {};
     const fontPx = this.labelFontPx();
-    const lineHeight = fontPx * 1.28;
+    const lineHeight = fontPx * LABEL_LINE_HEIGHT;
     const labelColor = dlCfg.color || (style.color as string) || this.autoLabelColor();
     const gap = node.radius + (dlCfg.distance ?? 22);
     const width = Math.max(...lines.map(l => measureTextWidth(l.text, fontPx, l.bold ? 'bold' : 'normal'))) + this.labelFrame() * 2;
     const anchorX = inverted
       ? node.cx + node.side * gap
       : this.clampLabelStart(node.cx - width / 2, width) + width / 2;
-    const anchorY = inverted ? node.cy : node.cy + node.side * gap;
+    const anchorY = inverted ? this.clampLabelMiddle(node.cy, lines.length * lineHeight) : node.cy + node.side * gap;
     const textAnchor = inverted ? (node.side > 0 ? 'start' : 'end') : 'middle';
 
     const text = g.append('text')
@@ -343,7 +352,7 @@ export class TimelineChart extends BaseSeries {
 
     const count = lines.length;
     lines.forEach((line, k) => {
-      const lineY = this.labelLineY(anchorY, k, count, lineHeight, node.side, inverted, node.cy);
+      const lineY = this.labelLineY(anchorY, k, count, lineHeight, node.side, inverted);
       text.append('tspan')
         .attr('x', anchorX)
         .attr('y', lineY)
@@ -357,10 +366,10 @@ export class TimelineChart extends BaseSeries {
 
   private labelLineY(
     anchorY: number, k: number, count: number, lineHeight: number,
-    side: 1 | -1, inverted: boolean, cy: number
+    side: 1 | -1, inverted: boolean
   ): number {
     if (inverted) {
-      return cy - ((count - 1) / 2) * lineHeight + k * lineHeight;
+      return anchorY - ((count - 1) / 2) * lineHeight + k * lineHeight;
     }
     return side < 0
       ? anchorY - (count - 1 - k) * lineHeight
@@ -571,7 +580,7 @@ export class GanttChart extends BaseSeries {
     });
   }
 
-  /** With categories the rows are the slots of the y axis; without, they fill the plot from the top. */
+  /** With categories the rows are the slots of the y axis; without, the used ones fill the plot from the top. */
   private rowGeometry(): { rowHeight: number; rowCenter: (d: PointOptions, i: number) => number } {
     const { plotArea, allSeries } = this.context;
     const yAxis = this.context.yAxis as any;
@@ -582,12 +591,19 @@ export class GanttChart extends BaseSeries {
         rowCenter: (d, i) => yAxis.getPixelForValue(ganttRow(d, i, categories)),
       };
     }
-    let rows = 1;
+    let first = Infinity;
+    let last = 0;
     for (const s of allSeries ?? [this]) {
-      if (s instanceof GanttChart && s.visible) s.data.forEach((d, i) => { rows = Math.max(rows, ganttRow(d, i) + 1); });
+      if (!(s instanceof GanttChart) || !s.visible) continue;
+      s.data.forEach((d, i) => {
+        const row = ganttRow(d, i);
+        first = Math.min(first, row);
+        last = Math.max(last, row);
+      });
     }
-    const rowHeight = plotArea.height / rows;
-    return { rowHeight, rowCenter: (d, i) => (ganttRow(d, i) + 0.5) * rowHeight };
+    if (first === Infinity) first = 0;
+    const rowHeight = plotArea.height / (last - first + 1);
+    return { rowHeight, rowCenter: (d, i) => (ganttRow(d, i) - first + 0.5) * rowHeight };
   }
 
   /**
