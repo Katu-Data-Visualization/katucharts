@@ -9,7 +9,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -204,7 +204,7 @@ export class VolcanoChart extends BaseSeries {
   private renderTopLabels(
     data: PointOptions[], negLog10Threshold: number, fcThreshold: number, topN: number
   ): void {
-    const { xAxis, yAxis } = this.context;
+    const { xAxis, yAxis, plotArea } = this.context;
     const significant = data
       .filter(d => this.classifyPoint(d, negLog10Threshold, fcThreshold) !== 'ns')
       .sort((a, b) => (b.y ?? 0) - (a.y ?? 0))
@@ -217,10 +217,11 @@ export class VolcanoChart extends BaseSeries {
       const label = d.name || d.custom?.label || '';
       if (!label) continue;
 
-      const px = xAxis.getPixelForValue(d.x ?? 0);
+      const approxW = measureTextWidth(label, parseFontSizePx(DEFAULT_CHART_TEXT_SIZE)) + 4;
+      /** Centred over its point, but moved inwards where the edge of the plot would cut it. */
+      const px = Math.max(approxW / 2, Math.min(plotArea.width - approxW / 2, xAxis.getPixelForValue(d.x ?? 0)));
       const py = yAxis.getPixelForValue(d.y ?? 0) - 8;
 
-      const approxW = label.length * 6;
       const approxH = 12;
       const overlaps = placed.some(p =>
         Math.abs(p.x - px) < (p.w + approxW) / 2 && Math.abs(p.y - py) < (p.h + approxH) / 2

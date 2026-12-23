@@ -352,9 +352,11 @@ export class HeatmapChart extends BaseSeries {
      * Center it on the whole chart width instead, falling back to the plot area
      * when the chart width is unavailable.
      */
+    const visibleWidth = this.context.visibleWidth ?? this.context.chartWidth;
+    const barLimit = Math.min(plotArea.width, visibleWidth ?? Infinity) * 0.6;
     const centeredX = (barWidth: number): number =>
-      this.context.chartWidth !== undefined
-        ? (this.context.chartWidth - barWidth) / 2 - plotArea.x
+      visibleWidth !== undefined
+        ? (visibleWidth - barWidth) / 2 - plotArea.x
         : (plotArea.width - barWidth) / 2;
 
     const axisGroup = parentGroup.append('g')
@@ -369,7 +371,7 @@ export class HeatmapChart extends BaseSeries {
 
     if (colorAxisCfg.dataClasses && colorAxisCfg.dataClasses.length > 0) {
       const classes = colorAxisCfg.dataClasses;
-      const barWidth = Math.min(plotArea.width * 0.6, 300);
+      const barWidth = Math.min(barLimit, 300);
       const barHeight = 12;
       const x = centeredX(barWidth);
       const y = horizontalY;
@@ -444,7 +446,7 @@ export class HeatmapChart extends BaseSeries {
       }
     } else {
       const barHeight = 12;
-      const barWidth = Math.min(plotArea.width * 0.6, 300);
+      const barWidth = Math.min(barLimit, 300);
       const x = centeredX(barWidth);
       const y = horizontalY;
 
@@ -502,6 +504,41 @@ export class HeatmapChart extends BaseSeries {
     const fontSize = (dlCfg.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const fontColorOverride = dlCfg.color || (dlCfg.style?.color as string) || undefined;
 
+    const fontPx = parseFontSizePx(fontSize);
+    const fontWeight = String(dlCfg.style?.fontWeight ?? 'normal');
+    const textOf = (d: any): unknown => {
+      const val = cellValue(d);
+      if (val === null || val === undefined) {
+        if (dlCfg.nullFormatter) return dlCfg.nullFormatter.call({ point: d, series: { name: this.config.name } });
+        if (dlCfg.nullFormat) return dlCfg.nullFormat;
+        return '';
+      }
+      if (dlCfg.formatter) {
+        return dlCfg.formatter.call({
+          point: { ...d, value: val }, series: { name: this.config.name },
+          x: d.x, y: d.y,
+        });
+      }
+      if (dlCfg.format) {
+        return stripHtmlTags(templateFormat(dlCfg.format, {
+          point: { ...d, value: val }, series: { name: this.config.name },
+          x: d.x, y: d.y, value: val,
+        }));
+      }
+      return String(correctFloat(val));
+    };
+
+    /**
+     * A value wider than its cell would run into the ones beside it. Where most of them
+     * are too wide none is drawn: the few short ones left would look like special cells.
+     */
+    const texts = new Map<any, string>(data.map(d => [d, String(textOf(d) ?? '')]));
+    if (!dlCfg.allowOverlap) {
+      const written = data.filter(d => texts.get(d));
+      const tooWide = written.filter(d => measureTextWidth(texts.get(d)!, fontPx, fontWeight) > slotOf(d).width);
+      for (const d of tooWide.length * 2 > written.length ? written : tooWide) texts.set(d, '');
+    }
+
     this.group.selectAll('.katucharts-heatmap-label')
       .data(data)
       .join('text')
@@ -513,27 +550,7 @@ export class HeatmapChart extends BaseSeries {
       .attr('font-size', fontSize)
       .attr('fill', (d: any) => readableTextColor(getCellColor(d), fontColorOverride))
       .style('pointer-events', 'none')
-      .text((d: any) => {
-        const val = cellValue(d);
-        if (val === null || val === undefined) {
-          if (dlCfg.nullFormatter) return dlCfg.nullFormatter.call({ point: d, series: { name: this.config.name } });
-          if (dlCfg.nullFormat) return dlCfg.nullFormat;
-          return '';
-        }
-        if (dlCfg.formatter) {
-          return dlCfg.formatter.call({
-            point: { ...d, value: val }, series: { name: this.config.name },
-            x: d.x, y: d.y,
-          });
-        }
-        if (dlCfg.format) {
-          return stripHtmlTags(templateFormat(dlCfg.format, {
-            point: { ...d, value: val }, series: { name: this.config.name },
-            x: d.x, y: d.y, value: val,
-          }));
-        }
-        return String(correctFloat(val));
-      });
+      .text((d: any) => texts.get(d) ?? '');
   }
 
   /** Cells reach half a `colsize` / `rowsize` beyond their centres. */

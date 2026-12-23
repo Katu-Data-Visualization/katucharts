@@ -172,7 +172,7 @@ export class Legend {
     const itemMarginBottom = this.config.itemMarginBottom ?? 4;
     const lineHeight = this.config.lineHeight ?? 16;
     const isSide = layout === 'vertical' && (this.config.align === 'left' || this.config.align === 'right');
-    const maxHeight = this.config.maxHeight ?? (isSide ? layoutArea.maxHeight : undefined);
+    const maxHeight = this.config.maxHeight ?? layoutArea.maxHeight;
     const legendWidth = this.config.width;
 
     const baseFontSize = itemStyle.fontSize as string || DEFAULT_CHART_TEXT_SIZE;

@@ -53,6 +53,8 @@ function labelBox(raw: string, x: number, y: number, fontPx: number, weight: str
   return { x1: x - halfW, y1: y - halfH, x2: x + halfW, y2: y + halfH };
 }
 
+interface LabelPlace { x: number; y: number; box: LabelBox }
+
 function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
   return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
 }
@@ -417,6 +419,51 @@ export class VennChart extends BaseSeries {
     return crowded;
   }
 
+  /**
+   * With one circle mostly inside another, the name of the inner set lands on the
+   * label of the shared part. It moves outwards, away from the shared part, until
+   * the two are clear of each other.
+   */
+  private moveOffSharedLabel(sets: RegionDatum[], shared: RegionDatum | undefined, circles: CircleLayout[], fontPx: number, weight: string): void {
+    if (!shared) return;
+    const sharedBox = labelBox(shared.name, shared.labelX, shared.labelY, parseFontSizePx(DEFAULT_CHART_TEXT_SIZE), 'normal');
+    const sharedWidth = Math.min(...circles.map(c => c.cx + c.r)) - Math.max(...circles.map(c => c.cx - c.r));
+    /** A shared part too narrow for its label shows none. */
+    if (sharedBox.x2 - sharedBox.x1 > sharedWidth) return;
+    for (const set of sets) {
+      const box = labelBox(this.setLabelText(set), set.labelX, set.labelY, fontPx, weight);
+      if (!boxesOverlap(box, sharedBox)) continue;
+      const half = (box.x2 - box.x1) / 2;
+      set.labelX = set.labelX < shared.labelX ? sharedBox.x1 - half : sharedBox.x2 + half;
+    }
+  }
+
+  /**
+   * Where each set name goes: inside the plot, and moved up or down a little when
+   * another name is in the way. A name with no free place is left out, smallest
+   * sets first; hovering its circle still tells it.
+   */
+  private placeSetLabels(sets: RegionDatum[], fontPx: number, weight: string, allowOverlap: boolean): Map<string, LabelPlace> {
+    const { width, height } = this.context.plotArea;
+    const { x: plotX = 0, y: plotY = 0 } = this.context.plotArea;
+    const chartWidth = this.context.chartWidth ?? width + plotX;
+    const places = new Map<string, LabelPlace>();
+    for (const set of [...sets].sort((a, b) => b.value - a.value)) {
+      const text = this.setLabelText(set);
+      const base = labelBox(text, 0, 0, fontPx, weight);
+      const x = Math.max(base.x2 - plotX, Math.min(chartWidth - plotX - base.x2, set.labelX));
+      const step = base.y2;
+      for (const shift of [0, -1, 1, -2, 2]) {
+        const y = Math.max(base.y2 - plotY, Math.min(height - base.y2, set.labelY + shift * step));
+        const box = labelBox(text, x, y, fontPx, weight);
+        if (!allowOverlap && [...places.values()].some(place => boxesOverlap(place.box, box))) continue;
+        places.set(set.key, { x, y, box });
+        break;
+      }
+    }
+    return places;
+  }
+
   private renderLabels(regions: RegionDatum[], circles: CircleLayout[], animate: boolean): void {
     const dlCfg = (this.config as any).dataLabels || {};
     const showSetLabels = dlCfg.enabled !== false;
@@ -428,20 +475,25 @@ export class VennChart extends BaseSeries {
 
     const setRegions = regions.filter(r => r.sets.length === 1);
     const interLabelRegions = regions.filter(r => r.sets.length >= 2);
-    const setBoxes = showSetLabels
-      ? setRegions.map(r => labelBox(this.setLabelText(r), r.labelX, r.labelY, parseFontSizePx(dlFontSize), dlFontWeight))
-      : [];
-    const crowded = circles.length > 2
+    if (circles.length === 2 && showSetLabels && showIntersectionLabels && dlCfg.allowOverlap !== true) {
+      this.moveOffSharedLabel(setRegions, interLabelRegions[0], circles, parseFontSizePx(dlFontSize), dlFontWeight);
+    }
+    const places = showSetLabels
+      ? this.placeSetLabels(setRegions, parseFontSizePx(dlFontSize), dlFontWeight, dlCfg.allowOverlap === true)
+      : new Map<string, LabelPlace>();
+    const namedSets = setRegions.filter(r => places.has(r.key));
+    const setBoxes = [...places.values()].map(place => place.box);
+    const crowded = circles.length > 1 && dlCfg.allowOverlap !== true
       ? this.separateIntersectionLabels(interLabelRegions, circles, setBoxes)
       : new Set<string>();
 
     if (showSetLabels) {
       const circleLabels = this.group.selectAll<SVGTextElement, RegionDatum>('.katucharts-venn-set-label')
-        .data(setRegions, (d: any) => d.key)
+        .data(namedSets, (d: any) => d.key)
         .join('text')
         .attr('class', 'katucharts-venn-set-label')
-        .attr('x', (d: RegionDatum) => d.labelX)
-        .attr('y', (d: RegionDatum) => d.labelY)
+        .attr('x', (d: RegionDatum) => places.get(d.key)!.x)
+        .attr('y', (d: RegionDatum) => places.get(d.key)!.y)
         .attr('text-anchor', 'middle')
         .attr('dominant-baseline', 'central')
         .attr('font-size', dlFontSize)
@@ -451,7 +503,7 @@ export class VennChart extends BaseSeries {
         .style('text-shadow', `0 0 4px ${halo}, 0 0 4px ${halo}`);
 
       circleLabels.each((d: RegionDatum, i: number, nodes: ArrayLike<SVGTextElement>) => {
-        renderWrappedLabel(nodes[i], this.setLabelText(d), d.labelX);
+        renderWrappedLabel(nodes[i], this.setLabelText(d), places.get(d.key)!.x);
       });
 
       if (animate) {

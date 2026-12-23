@@ -8,7 +8,7 @@
 import type { SVGRenderer } from '../core/SVGRenderer';
 import type { LayoutResult } from '../layout/LayoutEngine';
 import type { InternalConfig } from '../types/options';
-import { isDarkBackground, parseFontSizePx } from '../utils/chartText';
+import { isDarkBackground, parseFontSizePx, titleTextWidth } from '../utils/chartText';
 
 type TitleGroup = ReturnType<SVGRenderer['createGroup']>;
 
@@ -98,7 +98,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
       container.appendChild(div);
     } else {
       const x = titleX(ctx, titleOpts.align);
-      const maxWidth = chartWidth + (titleOpts.widthAdjust ?? -44);
+      const maxWidth = titleTextWidth(options, titleOpts, chartWidth);
       const titleEl = titleGroup.append('text')
         .attr('class', 'katucharts-chart-title katucharts-title')
         .attr('x', x)
@@ -124,7 +124,7 @@ export function renderTitles(ctx: TitleRenderContext): void {
       container.appendChild(div);
     } else {
       const x = titleX(ctx, subOpts.align);
-      const maxWidth = chartWidth + (subOpts.widthAdjust ?? -44);
+      const maxWidth = titleTextWidth(options, subOpts, chartWidth);
       const subEl = titleGroup.append('text')
         .attr('class', 'katucharts-chart-subtitle katucharts-subtitle')
         .attr('x', x)

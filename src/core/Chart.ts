@@ -24,7 +24,7 @@ import { ResponsiveEngine } from '../responsive/ResponsiveEngine';
 import 'd3-transition';
 import type { ExportingOptions } from '../types/options';
 import { resolveContainer, getElementDimensions } from '../utils/dom';
-import { setMeasureFontFamily } from '../utils/chartText';
+import { measureTextWidth, parseFontSizePx, setMeasureFontFamily } from '../utils/chartText';
 import { debounce } from '../utils/throttle';
 import { setAttr } from '../utils/attrs';
 import { deepClone } from '../utils/deepMerge';
@@ -102,6 +102,18 @@ const cancelFrame = (id: number): void => {
   if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
   else clearTimeout(id);
 };
+
+interface TextBox { x1: number; y1: number; x2: number; y2: number }
+
+/** Bounds of a text placed at `left`, `top` from the point (`x`, `y`) and turned around it. */
+function rotatedBox(x: number, y: number, left: number, top: number, width: number, height: number, degrees: number): TextBox {
+  const cos = Math.cos(degrees * Math.PI / 180);
+  const sin = Math.sin(degrees * Math.PI / 180);
+  const corners = [[left, top], [left + width, top], [left, top + height], [left + width, top + height]];
+  const xs = corners.map(([cx, cy]) => x + cx * cos - cy * sin);
+  const ys = corners.map(([cx, cy]) => y + cx * sin + cy * cos);
+  return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
+}
 
 export class Chart {
   container: HTMLElement;
@@ -202,6 +214,7 @@ export class Chart {
 
     this.autoHeight = this.options.chart.height == null && !dims.heightMeasured;
     this.chartWidth = useHorizontalScroll ? scrollable!.minWidth! : outerWidth;
+    if (useHorizontalScroll) this.layoutEngine.visibleWidth = outerWidth;
 
     /**
      * When the height is auto (no explicit height and none imposed by the container),
@@ -711,8 +724,13 @@ export class Chart {
       container: this.container,
       options: this.options,
       layout: this.layout,
-      chartWidth: this.chartWidth,
+      chartWidth: this.visibleWidth(),
     });
+  }
+
+  /** The part of the chart's width on screen: less than `chartWidth` while the plot scrolls sideways. */
+  private visibleWidth(): number {
+    return this.useHorizontalScroll ? Math.min(this.scrollableOuterWidth, this.chartWidth) : this.chartWidth;
   }
 
   private buildAxes(): void {
@@ -931,6 +949,7 @@ export class Chart {
   private renderStackLabels(): void {
     if (!this.stackLabelsGroup) return;
     this.stackLabelsGroup.selectAll('*').remove();
+    const drawn: { node: SVGTextElement; total: number; box: TextBox }[] = [];
 
     for (let axisIndex = 0; axisIndex < this.yAxes.length; axisIndex++) {
       const axis = this.yAxes[axisIndex];
@@ -1023,8 +1042,29 @@ export class Chart {
           if (stackCfg.rotation) {
             label.attr('transform', `rotate(${stackCfg.rotation},${x},${y})`);
           }
+
+          if (!stackCfg.allowOverlap) {
+            const fontPx = parseFontSizePx((style.fontSize as string) ?? '11px');
+            const width = measureTextWidth(text, fontPx, String(style.fontWeight ?? 'bold'));
+            const anchor = label.attr('text-anchor');
+            const baseline = label.attr('dominant-baseline');
+            const left = anchor === 'start' ? 0 : anchor === 'end' ? -width : -width / 2;
+            const top = baseline === 'hanging' ? 0 : baseline === 'central' ? -fontPx / 2 : -fontPx;
+            drawn.push({
+              node: label.node() as SVGTextElement,
+              total: Math.abs(total),
+              box: rotatedBox(x, y, left, top, width, fontPx, stackCfg.rotation ?? 0),
+            });
+          }
         }
       }
+    }
+
+    /** The largest totals keep their place; a smaller one that would print over them is left out. */
+    const kept: TextBox[] = [];
+    for (const { node, box } of drawn.sort((a, b) => b.total - a.total)) {
+      if (kept.some(k => box.x1 < k.x2 && box.x2 > k.x1 && box.y1 < k.y2 && box.y2 > k.y1)) node.remove();
+      else kept.push(box);
     }
   }
 
@@ -1145,6 +1185,7 @@ export class Chart {
       const context: SeriesContext = {
         plotArea: this.layout.plotArea,
         chartWidth: this.chartWidth,
+        visibleWidth: this.visibleWidth(),
         xAxis,
         yAxis,
         colorIndex: i,
@@ -1398,6 +1439,8 @@ export class Chart {
   /** Re-evaluates the responsive rules for a size; true when the ones that apply changed. */
   private updateActiveRules(width: number, height: number): boolean {
     const before = this.activeRules;
+    /** A plot that scrolls sideways is wider than the screen; the rules are about the screen. */
+    if (this.useHorizontalScroll) width = Math.min(width, this.scrollableOuterWidth);
     const matching = this.responsiveEngine?.evaluate(width, height).matchingIndices ?? [];
     this.activeRules = matching.map(i => this.responsiveEngine!.getRules()[i]);
     return before.length !== this.activeRules.length || before.some((rule, i) => rule !== this.activeRules[i]);
@@ -1835,6 +1878,7 @@ export class Chart {
         stackOffsetsNeg,
         stackTotals,
         chartWidth: this.chartWidth,
+        visibleWidth: this.visibleWidth(),
         colorIndex: i,
         colors: this.options.colors,
         allSeries: this.seriesInstances,
@@ -1982,6 +2026,7 @@ export class Chart {
     }
     const sp = this.options.chart.scrollablePlotArea;
     this.scrollableOuterWidth = viewportWidth;
+    if (this.useHorizontalScroll) this.layoutEngine.visibleWidth = viewportWidth;
     this.scrollableOuterHeight = viewportHeight;
     this.scrollableInner.style.width = viewportWidth + 'px';
     this.scrollableInner.style.height = viewportHeight + 'px';
@@ -2071,6 +2116,7 @@ export class Chart {
   }
 
   destroy(): void {
+    this.exporter?.destroy();
     this.destroyed = true;
     this.pendingData = null;
     if (this.dataFrame !== null) {

@@ -2,8 +2,8 @@
  * Computes the plot area by measuring title, subtitle, axes, and legend space.
  */
 
-import type { InternalConfig, PlotArea } from '../types/options';
-import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
+import type { InternalConfig, InternalSeriesConfig, PlotArea } from '../types/options';
+import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth, titleTextWidth, wrappedLineCount } from '../utils/chartText';
 import { NO_AXES_TYPES } from '../core/chartTypes';
 import { Legend, LEGEND_MAX_GRID_ROWS } from '../components/Legend';
 import { formatLinearTick, idealTickCount, niceTicks } from '../axis/Axis';
@@ -40,7 +40,7 @@ export interface LayoutResult {
   bandOffsets: number[];
   titleArea: { x: number; y: number; width: number; height: number };
   subtitleArea: { x: number; y: number; width: number; height: number };
-  /** `maxHeight` is the room a side legend has before it needs paging. */
+  /** `maxHeight` is the room a legend has before it needs paging. */
   legendArea: { x: number; y: number; width: number; height: number; maxHeight?: number };
   captionArea: { x: number; y: number; width: number; height: number };
   /** Distance from the plot bottom to a horizontal heatmap color axis. */
@@ -49,7 +49,21 @@ export interface LayoutResult {
   sideLabelWidth: number;
 }
 
+/** The slices or items a series lists in the legend one by one, as its `getMultiLegendItems` does; null for one entry. */
+function listedPoints(series: InternalSeriesConfig): string[] | null {
+  const type = series._internalType;
+  if (type !== 'pie' && type !== 'donut') return null;
+  const points: any[] = series._processedData?.length ? series._processedData : Array.isArray(series.data) ? series.data : [];
+  return points
+    .map(p => (Array.isArray(p) ? { name: p[0], y: p[1] } : typeof p === 'object' && p !== null ? p : { y: p }))
+    .filter(p => p.y > 0)
+    .map(p => String(p.name ?? p.y));
+}
+
 export class LayoutEngine {
+  /** The width on screen, for a chart whose plot scrolls sideways: its texts must fit in there. */
+  visibleWidth?: number;
+
   compute(config: InternalConfig, chartWidth: number, chartHeight: number, sideSpace?: SideSpace): LayoutResult {
     const spacing = this.getSpacing(config);
     let top = spacing.top;
@@ -57,15 +71,14 @@ export class LayoutEngine {
     const left = spacing.left;
     const right = spacing.right;
 
-    const titleWidthAdjust = config.title?.widthAdjust ?? -44;
-    const titleAvailableWidth = chartWidth + titleWidthAdjust;
+    const textWidth = Math.min(chartWidth, this.visibleWidth ?? chartWidth);
     const titleStyle = config.title?.style?.fontSize ? config.title.style : { ...config.title?.style, fontSize: '18px' };
     const titleTextHeight = config.title?.text
-      ? this.estimateWrappedTextHeight(config.title.text, titleStyle, titleAvailableWidth)
+      ? this.estimateWrappedTextHeight(config.title.text, titleStyle, titleTextWidth(config, config.title, textWidth), 'bold')
       : 0;
     const titleMargin = config.title?.margin ?? 8;
     const subtitleTextHeight = config.subtitle?.text
-      ? this.estimateWrappedTextHeight(config.subtitle.text, config.subtitle.style, titleAvailableWidth)
+      ? this.estimateWrappedTextHeight(config.subtitle.text, config.subtitle.style, titleTextWidth(config, config.subtitle, textWidth))
       : 0;
 
     if (titleTextHeight > 0) {
@@ -89,7 +102,15 @@ export class LayoutEngine {
     /**
      * For heatmaps, the color axis serves as the legend and is rendered within the plot group.
      */
-    const legendHeight = (hasHeatmap || isSideLegend) ? 0 : this.estimateLegendHeight(config, chartWidth);
+    let legendHeight = (hasHeatmap || isSideLegend) ? 0 : this.estimateLegendHeight(config, chartWidth);
+    /** A legend that lists many slices takes at most half the chart; the rest is reached with its arrows. */
+    let legendMaxHeight: number | undefined;
+    const legendLimit = Math.floor(chartHeight / 2);
+    if (legendHeight > legendLimit && config.legend?.maxHeight === undefined
+      && config.series.some(s => s.showInLegend !== false && listedPoints(s))) {
+      legendHeight = legendLimit;
+      legendMaxHeight = legendLimit - (config.legend?.margin ?? 8);
+    }
     const legendPosition = config.legend?.verticalAlign || 'bottom';
     if (!isSideLegend && legendPosition === 'bottom') {
       bottom = Math.max(bottom, spacing.bottom) + legendHeight;
@@ -114,7 +135,7 @@ export class LayoutEngine {
      */
     const captionPlain = config.caption?.text ? stripHtmlTags(config.caption.text) : '';
     const captionTextHeight = captionPlain
-      ? this.estimateWrappedTextHeight(captionPlain, config.caption?.style, chartWidth - 24)
+      ? this.estimateWrappedTextHeight(captionPlain, config.caption?.style, textWidth - 24)
       : 0;
     if (captionTextHeight > 0) {
       bottom += captionTextHeight + 8;
@@ -174,6 +195,10 @@ export class LayoutEngine {
       && isHeatmapColorAxisShown(config.legend, (s as any).colorAxis));
     if (heatmap && config.legend?.layout === 'vertical') {
       colorAxisRightWidth = Math.max(55, heatmapColorAxisWidth((heatmap as any).colorAxis, heatmap._processedData || []));
+      /** A right margin the page set is the room it left for the scale, not room to add to. */
+      if (config.chart.margin !== undefined || config.chart.marginRight !== undefined) {
+        colorAxisRightWidth = Math.max(0, colorAxisRightWidth - right);
+      }
     } else if (heatmap) {
       const { margin, marginBottom, spacingBottom } = config.chart;
       if (margin !== undefined || marginBottom !== undefined || spacingBottom !== undefined) {
@@ -240,7 +265,7 @@ export class LayoutEngine {
       titleArea: {
         x: spacing.left,
         y: spacing.top,
-        width: chartWidth - spacing.left - spacing.right,
+        width: textWidth - spacing.left - spacing.right,
         height: titleTextHeight + titleMargin,
       },
       /**
@@ -251,7 +276,7 @@ export class LayoutEngine {
       subtitleArea: {
         x: spacing.left,
         y: spacing.top + (titleTextHeight > 0 ? titleTextHeight + 3 : 0),
-        width: chartWidth - spacing.left - spacing.right,
+        width: textWidth - spacing.left - spacing.right,
         height: subtitleTextHeight,
       },
       legendArea: isSideLegend
@@ -267,11 +292,12 @@ export class LayoutEngine {
             y: legendPosition === 'top' ? top - xAxisTopHeight - legendHeight : chartHeight - bottom + mapAxisBand,
             width: chartWidth,
             height: legendHeight,
+            maxHeight: legendMaxHeight,
           },
       captionArea: {
         x: spacing.left,
         y: chartHeight - spacing.bottom - captionTextHeight,
-        width: chartWidth - spacing.left - spacing.right,
+        width: textWidth - spacing.left - spacing.right,
         height: captionTextHeight,
       },
       colorAxisOffset,
@@ -323,7 +349,7 @@ export class LayoutEngine {
     return fontSize * 1.4;
   }
 
-  private estimateWrappedTextHeight(text: string, style?: Record<string, any>, availableWidth?: number): number {
+  private estimateWrappedTextHeight(text: string, style?: Record<string, any>, availableWidth?: number, defaultWeight = 'normal'): number {
     const fontSize = parseFontSizePx(style?.fontSize);
     const lineHeight = fontSize * 1.4;
     if (!availableWidth || availableWidth <= 0) return lineHeight;
@@ -331,7 +357,7 @@ export class LayoutEngine {
     const charsPerLine = Math.floor(availableWidth / avgCharWidth);
     if (charsPerLine <= 0) return lineHeight;
     const lines = Math.ceil(text.length / charsPerLine);
-    return lineHeight * Math.max(lines, 1);
+    return lineHeight * Math.max(lines, 1, wrappedLineCount(text, availableWidth, fontSize, String(style?.fontWeight ?? defaultWeight)));
   }
 
   private computeAutoFontSize(_itemCount: number, baseFontSize: string): string {
@@ -380,9 +406,7 @@ export class LayoutEngine {
        * Pie legends list one item per slice, so the reserved width must fit the
        * widest slice name rather than the series name.
        */
-      const labels = s._internalType === 'pie' && Array.isArray(s.data)
-        ? s.data.map(p => (p && typeof p === 'object' ? (p as { name?: string }).name : undefined) || '')
-        : [s.name || `Series ${i + 1}`];
+      const labels = listedPoints(s) ?? [s.name || `Series ${i + 1}`];
       for (const label of labels) {
         const w = measureTextWidth(label, fontPx);
         if (w > maxLabel) maxLabel = w;
@@ -410,7 +434,8 @@ export class LayoutEngine {
   private estimateSeriesLegendHeight(config: InternalConfig, chartWidth: number): number {
     if (!config.legend?.enabled) return 0;
     const visibleSeries = config.series.filter(s => s.showInLegend !== false);
-    const numSeries = visibleSeries.length;
+    const labels = visibleSeries.flatMap((s, i) => listedPoints(s) ?? [s.name || `Series ${i + 1}`]);
+    const numSeries = labels.length;
     if (numSeries === 0) return 0;
 
     const margin = config.legend.margin ?? 8;
@@ -431,7 +456,6 @@ export class LayoutEngine {
       const spacing = this.getSpacing(config);
       const availWidth = config.legend.width || (chartWidth - spacing.left - spacing.right - padding * 2);
       const fontPx = parseFontSizePx(effectiveFontSize);
-      const labels = visibleSeries.map((s, i) => s.name || `Series ${i + 1}`);
 
       let naturalFlowWidth = 0;
       for (let i = 0; i < labels.length; i++) {

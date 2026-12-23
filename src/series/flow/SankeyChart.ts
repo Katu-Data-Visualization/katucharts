@@ -700,6 +700,26 @@ export class SankeyChart extends BaseSeries {
         labelTextByNode.set(d, getNodeLabel(d));
       }
       /**
+       * What is written on the chart: the name of a middle column is shortened where
+       * it would run over the nodes of the columns beside it.
+       */
+      const shownByNode = new Map<any, string>(labelTextByNode);
+      if (dlCfg.allowOverlap !== true && dlCfg.overflow !== 'allow') {
+        for (const d of graph.nodes) {
+          const label = labelTextByNode.get(d);
+          if (!label || shouldUseDedicatedLabel(d)) continue;
+          const centre = (d.x0 + d.x1) / 2;
+          const midY = (d.y0 + d.y1) / 2;
+          let room = Infinity;
+          for (const n of graph.nodes) {
+            if (n.y1 < midY - effectiveFontPx * 0.6 || n.y0 > midY + effectiveFontPx * 0.6) continue;
+            if (n.x0 >= d.x1) room = Math.min(room, n.x0 - centre);
+            else if (n.x1 <= d.x0) room = Math.min(room, centre - n.x1);
+          }
+          if (labelWidth(label) > room * 2 - 4) shownByNode.set(d, truncateToFit(label, room * 2 - 4));
+        }
+      }
+      /**
        * First column (sources) flows right into the link gap (`start` anchor at
        * x1+4); last column (sinks) flows left into the link gap (`end` anchor at
        * x0-4) so its labels stay inside the plot instead of off the right edge.
@@ -733,7 +753,7 @@ export class SankeyChart extends BaseSeries {
         .on('mouseover', handleNodeMouseOver)
         .on('mouseout', handleNodeMouseOut)
         .on('click', handleNodeClick)
-        .text((d: any) => labelTextByNode.get(d) ?? '');
+        .text((d: any) => shownByNode.get(d) ?? '');
 
       /**
        * Contrast outline (a standard halo that opposes the label so it reads on
@@ -765,7 +785,7 @@ export class SankeyChart extends BaseSeries {
         let reach = -side * Infinity;
         for (const n of graph.nodes) {
           if (getNodeColumn(n) !== dep || Math.abs((n.y0 + n.y1) / 2 - midY) >= effectiveFontPx * 1.3) continue;
-          const label = labelTextByNode.get(n);
+          const label = shownByNode.get(n);
           if (!label) continue;
           const x = shouldUseDedicatedLabel(n)
             ? (side > 0 ? n.x1 + d.x0 : n.x0 + d.x1) / 2

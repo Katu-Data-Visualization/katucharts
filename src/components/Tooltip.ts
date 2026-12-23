@@ -4,7 +4,8 @@ import { templateFormat, dateFormat, sanitizeColor } from '../utils/format';
 import { createDiv, removeElement } from '../utils/dom';
 import { throttle } from '../utils/throttle';
 import { correctFloat } from '../utils/math';
-import { DEFAULT_POINT_FORMAT, defaultRow } from './tooltipValue';
+import { defaultOptions } from '../options/defaults';
+import { DEFAULT_POINT_FORMAT, defaultRow, withoutSeriesName } from './tooltipValue';
 
 export interface TooltipPointData {
   point: PointOptions;
@@ -12,6 +13,11 @@ export interface TooltipPointData {
   plotX: number;
   plotY: number;
 }
+
+/** Point formats that chart types such as pie and candlestick bring themselves, as opposed to one the page set. */
+const TYPE_POINT_FORMATS = new Set(
+  Object.values(defaultOptions.plotOptions ?? {}).map(options => (options as any)?.tooltip?.pointFormat).filter(Boolean),
+);
 
 /** Gap kept between the tooltip and the edge of the area it stays in. */
 const EDGE_GAP = 5;
@@ -424,6 +430,12 @@ export class Tooltip {
     );
   }
 
+  /** Row of a point under the `pointFormat` of its series, which may be the default of the chart type. */
+  private seriesRow(format: string, data: TooltipPointData, context: Record<string, any>): string {
+    const isDefault = TYPE_POINT_FORMATS.has(format);
+    return this.fillTemplate(isDefault && !data.series.name ? withoutSeriesName(format) : format, context);
+  }
+
   /** Row of a point under the chart's own `pointFormat`, or the default one of its type. */
   private pointRow(data: TooltipPointData, context: Record<string, any>): string {
     const format = this.config.pointFormat ?? '';
@@ -435,7 +447,8 @@ export class Tooltip {
       own?.valuePrefix ?? this.config.valuePrefix,
       own?.valueSuffix ?? this.config.valueSuffix,
     ));
-    return this.fillTemplate(template, { ...context, point: { ...context.point, ...values } });
+    const row = data.series.name ? template : withoutSeriesName(template);
+    return this.fillTemplate(row, { ...context, point: { ...context.point, ...values } });
   }
 
   /** `{point.y}` prints the decorated value; `{point.y:.1f}` formats the number itself. */
@@ -503,7 +516,7 @@ export class Tooltip {
 
     const header = this.fillTemplate(headerFmt, context);
     const body = seriesTooltip?.pointFormat
-      ? this.fillTemplate(seriesTooltip.pointFormat, context)
+      ? this.seriesRow(seriesTooltip.pointFormat, data, context)
       : this.pointRow(data, context);
     const footer = this.fillTemplate(footerFmt, context);
 
@@ -576,7 +589,7 @@ export class Tooltip {
       }
       const seriesPointFmt = seriesTooltip?.pointFormat;
       if (seriesPointFmt) {
-        parts.push(this.fillTemplate(seriesPointFmt, rowContext));
+        parts.push(this.seriesRow(seriesPointFmt, p, rowContext));
         continue;
       }
 

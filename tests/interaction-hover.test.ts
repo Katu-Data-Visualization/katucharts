@@ -133,3 +133,30 @@ describe('hover of bands', () => {
     expect(targets(draw('baseline', { data: [3, -2, 5] }).el)).toBe(1);
   });
 });
+
+describe('the tooltip of a series without a name', () => {
+  const tree = [{ id: 'a', name: 'Alpha' }, { id: 'b', parent: 'a', name: 'Beta' }];
+  const cases: [string, any, string, string, string][] = [
+    ['networkgraph', { data: [['Alpha', 'Beta']] }, '.katucharts-networkgraph circle, .katucharts-series circle', 'Alpha', 'Alpha\u25CF S'],
+    ['treegraph', { data: tree }, '.katucharts-treegraph circle', 'Alpha', 'Alpha\u25CF S'],
+    ['column', { data: [{ name: 'Alpha', y: 5 }] }, '.katucharts-column', 'Alpha\u25CF 5', 'Alpha\u25CF S: 5'],
+    ['pie', { data: [{ name: 'Alpha', y: 5 }] }, '.katucharts-series path', 'Alpha\u25CF 100.0%', 'Alpha\u25CF S: 100.0%'],
+    ['candlestick', { data: [{ name: 'Alpha', x: 0, open: 1, high: 4, low: 1, close: 3 }] }, 'g.katucharts-candlestick', 'AlphaOpen: 1', 'Alpha\u25CF SOpen: 1'],
+    ['boxplot', { data: [{ name: 'Alpha', x: 0, low: 1, q1: 2, median: 3, q3: 4, high: 5 }] }, '.katucharts-series rect', 'AlphaMaximum: 5', 'Alpha\u25CF SMaximum: 5'],
+  ];
+
+  it.each(cases)('%s leaves no empty bullet or stray colon', (type, series, mark, unnamed, named) => {
+    for (const [name, expected] of [['', unnamed], ['S', named]]) {
+      const { el } = draw(type, { ...series, name });
+      mouse(el.querySelector(mark)!, 'mouseover');
+      expect(tooltip(el).startsWith(expected)).toBe(true);
+      if (!/Maximum|Open/.test(expected)) expect(tooltip(el)).toBe(expected);
+    }
+  });
+
+  it('keeps a format the page wrote as it is', () => {
+    const { el } = draw('column', { name: '', data: [{ name: 'Alpha', y: 5 }], tooltip: { pointFormat: '[{series.name}: {point.y}]' } });
+    mouse(el.querySelector('.katucharts-column')!, 'mouseover');
+    expect(tooltip(el)).toBe('Alpha[: 5]');
+  });
+});

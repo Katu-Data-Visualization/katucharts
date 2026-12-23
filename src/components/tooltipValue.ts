@@ -17,6 +17,14 @@ const BOX_ROWS: [string, string][] = [
 const BOX_FORMAT = `${DOT} <b>{series.name}</b><br/>`
   + BOX_ROWS.map(([label, key]) => `${label}: <b>{point.box.${key}}</b><br/>`).join('');
 
+/** A default row for a series without a name: no blank before the value, and no row at all when the name was all it had. */
+export function withoutSeriesName(template: string): string {
+  return template
+    .replace(NAME_ONLY_FORMAT, '')
+    .replace(`${DOT} <b>{series.name}</b><br/>`, '')
+    .replace('{series.name}: ', '');
+}
+
 const median = (values: number[]): number => {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = sorted.length >> 1;
