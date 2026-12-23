@@ -8,16 +8,17 @@ import { area, line, curveLinear, curveCatmullRom, curveStep, curveStepAfter, cu
 import { Selection } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, resolveDashArray, staggerDelay } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions, GradientColor } from '../../types/options';
+import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { lttbDecimate } from '../../utils/decimation';
+import { HoverManager } from '../../interaction/HoverManager';
+import { stackedValues } from './stacking';
+import { clipToBand, zoneBands } from './zones';
 import { isGradientColor, resolveFillPaint } from '../../utils/gradient';
 import {
   ENTRY_DURATION,
   ENTRY_DATALABEL_DELAY,
   ENTRY_STAGGER_PER_ITEM,
-  HOVER_DURATION,
   EASE_ENTRY,
-  EASE_HOVER,
 } from '../../core/animationConstants';
 
 const symbolMap: Record<string, any> = {
@@ -38,6 +39,20 @@ export class AreaChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
     super(config);
   }
+
+  /** Axis value a point is drawn at: its y, on top of the series below when stacked. */
+  private plotValue = (d: PointOptions): number => this.config.stacking
+    ? stackedValues(this.context, this.config).top(d)
+    : (d.y ?? 0);
+
+  /** Plot-x for a point; an inverted chart swaps the axes. */
+  private plotX = (d: PointOptions, i: number): number => this.context.inverted
+    ? this.context.yAxis.getPixelForValue(this.plotValue(d))
+    : this.context.xAxis.getPixelForValue(d.x ?? i);
+
+  private plotY = (d: PointOptions, i: number): number => this.context.inverted
+    ? this.context.xAxis.getPixelForValue(d.x ?? i)
+    : this.context.yAxis.getPixelForValue(this.plotValue(d));
 
   render(): void {
     const color = this.getColor();
@@ -62,8 +77,8 @@ export class AreaChart extends BaseSeries {
 
     this.renderDataLabels(
       data.filter(d => d.y !== null && d.y !== undefined),
-      (d, i) => this.context.xAxis.getPixelForValue(d.x ?? i),
-      (d) => this.context.yAxis.getPixelForValue(d.y ?? 0)
+      this.plotX,
+      this.plotY
     );
 
     if (animate) {
@@ -109,10 +124,8 @@ export class AreaChart extends BaseSeries {
   }
 
   private renderWithNegativeColor(data: PointOptions[], color: string, animate: boolean): void {
-    const { xAxis, yAxis } = this.context;
     const threshold = this.config.threshold ?? 0;
-    const baseline = yAxis.getPixelForValue(threshold);
-    const curveFactory = this.getCurve();
+    const { areaGen, lineGen } = this.buildGenerators();
     const fillOpacity = this.config.fillOpacity ?? (isGradientColor(this.config.fillColor) ? 1 : 0.75);
     const negFill = resolveFillPaint(this.config.negativeFillColor || this.config.negativeColor, this.group, color);
     const posFill = resolveFillPaint(this.config.fillColor, this.group, color);
@@ -121,48 +134,26 @@ export class AreaChart extends BaseSeries {
     const hasPos = data.some(d => d.y !== null && d.y !== undefined && (d.y as number) >= threshold);
     const hasNeg = data.some(d => d.y !== null && d.y !== undefined && (d.y as number) < threshold);
 
-    /**
-     * Drive both fills from the full data with a `defined` predicate rather than
-     * a pre-filtered subset: this breaks each fill at null gaps (matching the
-     * line, which also breaks) instead of letting the area bridge across a null.
-     */
+    /** Both fills are the whole area, each clipped to its side of the threshold. */
     if (hasPos) {
-      const posArea = area<PointOptions>()
-        .defined(d => d.y !== null && d.y !== undefined && (d.y as number) >= threshold)
-        .x(d => xAxis.getPixelForValue(d.x ?? 0))
-        .y0(baseline)
-        .y1(d => yAxis.getPixelForValue(d.y ?? 0))
-        .curve(curveFactory);
-
       this.areaPath = this.group.append('path')
         .datum(data)
-        .attr('d', posArea as any)
+        .attr('d', areaGen as any)
         .attr('fill', posFill)
         .attr('fill-opacity', fillOpacity)
+        .attr('clip-path', clipToBand(this.group, this.context, 'y', { from: threshold, to: Infinity }))
         .attr('class', 'katucharts-area katucharts-area-positive');
     }
 
     if (hasNeg) {
-      const negArea = area<PointOptions>()
-        .defined(d => d.y !== null && d.y !== undefined && (d.y as number) < threshold)
-        .x(d => xAxis.getPixelForValue(d.x ?? 0))
-        .y0(baseline)
-        .y1(d => yAxis.getPixelForValue(d.y ?? 0))
-        .curve(curveFactory);
-
       this.negAreaPath = this.group.append('path')
         .datum(data)
-        .attr('d', negArea as any)
+        .attr('d', areaGen as any)
         .attr('fill', negFill)
         .attr('fill-opacity', fillOpacity)
+        .attr('clip-path', clipToBand(this.group, this.context, 'y', { from: -Infinity, to: threshold }))
         .attr('class', 'katucharts-area katucharts-area-negative');
     }
-
-    const lineGen = line<PointOptions>()
-      .defined(d => d.y !== null && d.y !== undefined)
-      .x(d => xAxis.getPixelForValue(d.x ?? 0))
-      .y(d => yAxis.getPixelForValue(d.y ?? 0))
-      .curve(curveFactory);
 
     this.linePath = this.group.append('path')
       .datum(data)
@@ -192,81 +183,35 @@ export class AreaChart extends BaseSeries {
   }
 
   private renderZones(data: PointOptions[], baseColor: string): void {
-    const { xAxis, yAxis } = this.context;
-    const zones = this.config.zones!;
     const zoneAxis = this.config.zoneAxis || 'y';
     const fillOpacity = this.config.fillOpacity ?? 0.75;
     const lineWidth = this.config.lineWidth ?? 2;
-    const curveFactory = this.getCurve();
-    const baseline = yAxis.getPixelForValue(this.config.threshold ?? 0);
+    const { areaGen, lineGen } = this.buildGenerators();
+    const areaShape = areaGen(data);
+    const lineShape = lineGen(data);
 
-    const sortedZones = [...zones].sort((a, b) => (a.value ?? Infinity) - (b.value ?? Infinity));
-    const getVal = (d: PointOptions) => zoneAxis === 'x' ? (d.x ?? 0) : (d.y ?? 0);
-    const validData = data.filter(d => d.y !== null && d.y !== undefined);
-
-    let prevThreshold = -Infinity;
-    const renderZoneSegment = (points: PointOptions[], color: string, fillColor?: string | GradientColor, dashStyle?: string) => {
-      if (points.length < 2) return;
-
-      const aGen = area<PointOptions>()
-        .x(d => xAxis.getPixelForValue(d.x ?? 0))
-        .y0(baseline)
-        .y1(d => yAxis.getPixelForValue(d.y ?? 0))
-        .curve(curveFactory);
+    for (const band of zoneBands(this.config.zones!)) {
+      const { zone } = band;
+      const color = zone?.color || baseColor;
+      const fillColor = zone ? (zone.fillColor || color) : this.config.fillColor;
 
       this.group.append('path')
-        .datum(points)
-        .attr('d', aGen as any)
+        .datum(data)
+        .attr('d', areaShape)
         .attr('fill', resolveFillPaint(fillColor, this.group, color))
         .attr('fill-opacity', fillOpacity)
+        .attr('clip-path', clipToBand(this.group, this.context, zoneAxis, band))
         .attr('class', 'katucharts-area katucharts-zone');
 
-      const lGen = line<PointOptions>()
-        .x(d => xAxis.getPixelForValue(d.x ?? 0))
-        .y(d => yAxis.getPixelForValue(d.y ?? 0))
-        .curve(curveFactory);
-
       this.group.append('path')
-        .datum(points)
-        .attr('d', lGen as any)
+        .datum(data)
+        .attr('d', lineShape)
         .attr('fill', 'none')
         .attr('stroke', color)
         .attr('stroke-width', lineWidth)
-        .attr('stroke-dasharray', resolveDashArray(dashStyle || this.config.dashStyle))
+        .attr('stroke-dasharray', resolveDashArray(zone?.dashStyle || this.config.dashStyle))
+        .attr('clip-path', clipToBand(this.group, this.context, zoneAxis, band, zoneAxis === 'y' ? lineWidth : 0))
         .attr('class', 'katucharts-area-line katucharts-zone');
-    };
-
-    for (const zone of sortedZones) {
-      const threshold = zone.value ?? Infinity;
-      const zoneColor = zone.color || baseColor;
-      const zoneFill = zone.fillColor || zoneColor;
-
-      const points: PointOptions[] = [];
-      for (let j = 0; j < validData.length; j++) {
-        const val = getVal(validData[j]);
-        if (val >= prevThreshold && val < threshold) {
-          if (points.length === 0 && j > 0) points.push(validData[j - 1]);
-          points.push(validData[j]);
-        } else if (val >= threshold && points.length > 0) {
-          points.push(validData[j]);
-          break;
-        }
-      }
-
-      renderZoneSegment(points, zoneColor, zoneFill, zone.dashStyle);
-      prevThreshold = threshold;
-    }
-
-    if (prevThreshold !== Infinity) {
-      const remaining: PointOptions[] = [];
-      for (let j = 0; j < validData.length; j++) {
-        const val = getVal(validData[j]);
-        if (val >= prevThreshold) {
-          if (remaining.length === 0 && j > 0) remaining.push(validData[j - 1]);
-          remaining.push(validData[j]);
-        }
-      }
-      renderZoneSegment(remaining, baseColor, this.config.fillColor);
     }
   }
 
@@ -300,53 +245,24 @@ export class AreaChart extends BaseSeries {
 
   private buildGenerators() {
     const { xAxis, yAxis } = this.context;
-    const baseline = yAxis.getPixelForValue(this.config.threshold ?? 0);
     const curveFactory = this.getCurve();
-    const stackOffsetsPos = this.context.stackOffsetsPos;
-    const stackOffsetsNeg = this.context.stackOffsetsNeg;
-    const stacking = this.config.stacking;
-    const isPercent = stacking === 'percent';
-    const percentTotals = isPercent ? this.context.stackTotals : undefined;
-    const connectNulls = this.config.connectNulls;
+    const { top, base } = stackedValues(this.context, this.config);
 
-    const offsetFor = (d: PointOptions): number =>
-      (((d.y ?? 0) < 0 ? stackOffsetsNeg?.get(d.x ?? 0) : stackOffsetsPos?.get(d.x ?? 0)) || 0);
+    const along = (d: PointOptions): number => xAxis.getPixelForValue(d.x ?? 0);
+    const topPixel = (d: PointOptions): number => yAxis.getPixelForValue(top(d));
+    const basePixel = (d: PointOptions): number => yAxis.getPixelForValue(base(d));
 
-    const getStackedY = (d: PointOptions): number => {
-      if (!stacking) return d.y ?? 0;
-      const offset = offsetFor(d);
-      const val = d.y ?? 0;
-      // Percent stacking scales each point to its share of the column total so
-      // the band tops land on the 0–100 axis instead of raw cumulative values.
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(d.x ?? 0) || 1;
-        return ((offset + val) / total) * 100;
-      }
-      return offset + val;
-    };
+    const areaGen = area<PointOptions>().curve(curveFactory);
+    const lineGen = line<PointOptions>().curve(curveFactory);
+    if (this.context.inverted) {
+      areaGen.y(along).x0(basePixel).x1(topPixel);
+      lineGen.x(topPixel).y(along);
+    } else {
+      areaGen.x(along).y0(basePixel).y1(topPixel);
+      lineGen.x(along).y(topPixel);
+    }
 
-    const getStackedBase = (d: PointOptions): number => {
-      if (!stacking) return this.config.threshold ?? 0;
-      const offset = offsetFor(d);
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(d.x ?? 0) || 1;
-        return (offset / total) * 100;
-      }
-      return offset;
-    };
-
-    const areaGen = area<PointOptions>()
-      .x(d => xAxis.getPixelForValue(d.x ?? 0))
-      .y0(d => stacking ? yAxis.getPixelForValue(getStackedBase(d)) : baseline)
-      .y1(d => yAxis.getPixelForValue(getStackedY(d)))
-      .curve(curveFactory);
-
-    const lineGen = line<PointOptions>()
-      .x(d => xAxis.getPixelForValue(d.x ?? 0))
-      .y(d => yAxis.getPixelForValue(getStackedY(d)))
-      .curve(curveFactory);
-
-    if (!connectNulls) {
+    if (!this.config.connectNulls) {
       areaGen.defined(d => d.y !== null && d.y !== undefined);
       lineGen.defined(d => d.y !== null && d.y !== undefined);
     }
@@ -396,8 +312,8 @@ export class AreaChart extends BaseSeries {
     }
     this.renderDataLabels(
       data.filter(d => d.y !== null && d.y !== undefined),
-      (d, i) => this.context.xAxis.getPixelForValue(d.x ?? i),
-      (d) => this.context.yAxis.getPixelForValue(d.y ?? 0)
+      this.plotX,
+      this.plotY
     );
   }
 
@@ -421,7 +337,6 @@ export class AreaChart extends BaseSeries {
     const markerConfig = this.config.marker;
     if (markerConfig?.enabled !== true) return;
 
-    const { xAxis, yAxis } = this.context;
     const radius = markerConfig?.radius ?? 4;
     const markerSymbol = markerConfig?.symbol || 'circle';
     const markersGroup = this.group.append('g').attr('class', 'katucharts-markers');
@@ -431,8 +346,8 @@ export class AreaChart extends BaseSeries {
       const circles = markersGroup.selectAll('circle')
         .data(validData)
         .join('circle')
-        .attr('cx', d => xAxis.getPixelForValue(d.x ?? 0))
-        .attr('cy', d => yAxis.getPixelForValue(d.y ?? 0))
+        .attr('cx', this.plotX)
+        .attr('cy', this.plotY)
         .attr('fill', d => d.color || markerConfig?.fillColor || color)
         .attr('stroke', markerConfig?.lineColor || this.autoBorderColor())
         .attr('stroke-width', markerConfig?.lineWidth ?? 1)
@@ -453,9 +368,7 @@ export class AreaChart extends BaseSeries {
       const paths = markersGroup.selectAll('path')
         .data(validData)
         .join('path')
-        .attr('transform', d =>
-          `translate(${xAxis.getPixelForValue(d.x ?? 0)},${yAxis.getPixelForValue(d.y ?? 0)})`
-        )
+        .attr('transform', (d, i) => `translate(${this.plotX(d, i)},${this.plotY(d, i)})`)
         .attr('fill', d => d.color || markerConfig?.fillColor || color)
         .attr('stroke', markerConfig?.lineColor || this.autoBorderColor())
         .attr('stroke-width', markerConfig?.lineWidth ?? 1)
@@ -486,60 +399,46 @@ export class AreaChart extends BaseSeries {
   private renderAreaHoverTargets(data: PointOptions[], color: string): void {
     if (this.config.enableMouseTracking === false) return;
 
-    const { xAxis, yAxis } = this.context;
-    const baseline = yAxis.getPixelForValue(this.config.threshold ?? 0);
-    const curveFactory = this.getCurve();
-
-    const hitArea = area<PointOptions>()
-      .x(d => xAxis.getPixelForValue(d.x ?? 0))
-      .y0(baseline)
-      .y1(d => yAxis.getPixelForValue(d.y ?? 0))
-      .curve(curveFactory);
-
+    const { areaGen } = this.buildGenerators();
     const validData = data.filter(d => d.y !== null && d.y !== undefined);
 
     const hitPath = this.group.append('path')
       .datum(validData)
-      .attr('d', hitArea as any)
+      .attr('d', areaGen as any)
       .attr('fill', 'transparent')
       .attr('class', 'katucharts-hover-targets')
       .style('cursor', this.config.cursor || 'pointer');
 
+    const closestIndex = (event: MouseEvent): number => {
+      const { plotArea, inverted, xAxis } = this.context;
+      const pointer = inverted ? event.offsetY - (plotArea.y || 0) : event.offsetX - (plotArea.x || 0);
+      let closestIdx = 0;
+      let closestDist = Infinity;
+      validData.forEach((d, i) => {
+        const dist = Math.abs(xAxis.getPixelForValue(d.x ?? 0) - pointer);
+        if (dist < closestDist) {
+          closestDist = dist;
+          closestIdx = i;
+        }
+      });
+      return closestIdx;
+    };
+
     hitPath
       .on('mousemove', (event: MouseEvent) => {
-        const [mx] = [event.offsetX - (this.context.plotArea.x || 0)];
-        let closestIdx = 0;
-        let closestDist = Infinity;
-        validData.forEach((d, i) => {
-          const px = xAxis.getPixelForValue(d.x ?? 0);
-          const dist = Math.abs(px - mx);
-          if (dist < closestDist) {
-            closestDist = dist;
-            closestIdx = i;
-          }
-        });
+        const closestIdx = closestIndex(event);
         const d = validData[closestIdx];
         this.context.events.emit('point:mouseover', {
           point: d, index: closestIdx, series: this, event,
-          plotX: xAxis.getPixelForValue(d.x ?? 0),
-          plotY: yAxis.getPixelForValue(d.y ?? 0),
+          plotX: this.plotX(d, closestIdx),
+          plotY: this.plotY(d, closestIdx),
         });
       })
       .on('mouseout', (event: MouseEvent) => {
         this.context.events.emit('point:mouseout', { point: validData[0], index: 0, series: this, event });
       })
       .on('click', (event: MouseEvent) => {
-        const [mx] = [event.offsetX - (this.context.plotArea.x || 0)];
-        let closestIdx = 0;
-        let closestDist = Infinity;
-        validData.forEach((d, i) => {
-          const px = xAxis.getPixelForValue(d.x ?? 0);
-          const dist = Math.abs(px - mx);
-          if (dist < closestDist) {
-            closestDist = dist;
-            closestIdx = i;
-          }
-        });
+        const closestIdx = closestIndex(event);
         const d = validData[closestIdx];
         const dataIdx = this.data.indexOf(d);
         this.firePointClick(d, dataIdx >= 0 ? dataIdx : closestIdx, event);
@@ -549,66 +448,28 @@ export class AreaChart extends BaseSeries {
   private renderHoverTargets(data: PointOptions[], color: string): void {
     if (this.config.enableMouseTracking === false) return;
 
-    const { xAxis, yAxis } = this.context;
-    const hoverGroup = this.group.append('g').attr('class', 'katucharts-hover-targets');
-    const hoverRadius = this.config.marker?.states?.hover?.radius ?? 6;
-    const validData = data.filter(d => d.y !== null && d.y !== undefined);
+    const hoverState = this.config.marker?.states?.hover;
     const haloConfig = this.config.states?.hover?.halo;
-    const haloSize = haloConfig?.size ?? 10;
-    const haloOpacity = haloConfig?.opacity ?? 0.25;
 
-    validData.forEach((d, i) => {
-      const cx = xAxis.getPixelForValue(d.x ?? 0);
-      const cy = yAxis.getPixelForValue(d.y ?? 0);
-
-      const halo = hoverGroup.append('circle')
-        .attr('cx', cx).attr('cy', cy)
-        .attr('r', 0)
-        .attr('fill', d.color || color)
-        .attr('opacity', 0)
-        .attr('class', 'katucharts-halo');
-
-      const marker = hoverGroup.append('circle')
-        .attr('cx', cx).attr('cy', cy)
-        .attr('r', 0)
-        .attr('fill', d.color || color)
-        .attr('stroke', this.autoBorderColor())
-        .attr('stroke-width', 1)
-        .attr('class', 'katucharts-hover-marker');
-
-      const hitArea = hoverGroup.append('circle')
-        .attr('cx', cx).attr('cy', cy)
-        .attr('r', 15)
-        .attr('fill', 'transparent')
-        .style('cursor', this.config.cursor || 'pointer');
-
-      hitArea
-        .on('mouseover', (event: MouseEvent) => {
-          halo.transition().duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('r', haloSize)
-            .attr('opacity', haloOpacity);
-          marker.transition().duration(HOVER_DURATION).ease(EASE_HOVER).attr('r', hoverRadius);
-          this.context.events.emit('point:mouseover', {
-            point: d, index: i, series: this, event, plotX: cx, plotY: cy,
-          });
-          d.events?.mouseOver?.call(d, event);
-          this.config.point?.events?.mouseOver?.call(d, event);
-        })
-        .on('mouseout', (event: MouseEvent) => {
-          halo.transition().duration(HOVER_DURATION).ease(EASE_HOVER)
-            .attr('r', 0)
-            .attr('opacity', 0);
-          marker.transition().duration(HOVER_DURATION).ease(EASE_HOVER).attr('r', 0);
-          this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
-          d.events?.mouseOut?.call(d, event);
-          this.config.point?.events?.mouseOut?.call(d, event);
-        })
-        .on('click', (event: MouseEvent) => {
-          const dataIdx = this.data.indexOf(d);
-          if (this.firePointClick(d, dataIdx >= 0 ? dataIdx : i, event)) {
-            this.handlePointSelect(marker, d, i, event);
-          }
-        });
+    new HoverManager({
+      series: this,
+      group: this.group,
+      data,
+      xAxis: this.context.xAxis,
+      yAxis: this.context.yAxis,
+      plotArea: this.context.plotArea,
+      events: this.context.events,
+      haloSize: haloConfig?.size ?? 10,
+      haloOpacity: haloConfig?.opacity ?? 0.25,
+      markerRadius: 0,
+      hoverRadius: hoverState?.radius ?? 6,
+      hoverLineWidth: 1,
+      cursor: this.config.cursor || 'pointer',
+      lineWidthPlus: 0,
+      baseLineWidth: this.config.lineWidth ?? 2,
+      getY: this.plotValue,
+      getColor: (d) => d.color || color,
+      onClick: (d, index, marker, event) => this.handlePointSelect(marker, d, index, event),
     });
   }
 }

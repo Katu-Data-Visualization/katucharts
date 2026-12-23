@@ -29,6 +29,10 @@ export interface HoverManagerConfig {
   lineWidthPlus: number;
   baseLineWidth: number;
   getColor: (d: PointOptions) => string;
+  /** Axis value a point is drawn at, when it differs from its y (stacked series). */
+  getY?: (d: PointOptions) => number;
+  /** Default action of a click the handlers did not cancel. */
+  onClick?: (d: PointOptions, index: number, marker: Selection<SVGCircleElement, unknown, null, undefined>, event: MouseEvent) => void;
 }
 
 const registry = new WeakMap<SVGSVGElement, HoverManager[]>();
@@ -185,6 +189,10 @@ export class HoverManager {
     return !!this.hoverGroup.node()?.isConnected;
   }
 
+  private valueAtPoint(d: PointOptions): number {
+    return this.config.getY ? this.config.getY(d) : (d.y ?? 0);
+  }
+
   /** Hidden series take no hover or clicks. */
   isActive(): boolean {
     return this.config.series.visible !== false && this.isAttached();
@@ -208,7 +216,7 @@ export class HoverManager {
     const checkRange = 2;
     for (let i = Math.max(0, lo - checkRange); i <= Math.min(arr.length - 1, lo + checkRange); i++) {
       const px = arr[i];
-      const py = yAxis.getPixelForValue(this.validData[i].y ?? 0);
+      const py = yAxis.getPixelForValue(this.valueAtPoint(this.validData[i]));
       const d = Math.sqrt((px - mx) ** 2 + (py - my) ** 2);
       if (d < bestDist) {
         bestDist = d;
@@ -225,7 +233,8 @@ export class HoverManager {
     const { series } = this.config;
     const d = this.validData[this.currentIdx];
     const dataIndex = series.data.indexOf(d);
-    series.firePointClick(d, dataIndex >= 0 ? dataIndex : this.currentIdx, event);
+    const index = dataIndex >= 0 ? dataIndex : this.currentIdx;
+    if (series.firePointClick(d, index, event)) this.config.onClick?.(d, index, this.hoverMarker, event);
   }
 
   showHover(idx: number, event: MouseEvent): void {
@@ -234,7 +243,7 @@ export class HoverManager {
     const { series, events, yAxis, haloSize, haloOpacity, hoverRadius, hoverLineWidth, pathSelection, lineWidthPlus, baseLineWidth, getColor } = this.config;
     const d = this.validData[idx];
     const cx = this.xPositions[idx];
-    const cy = yAxis.getPixelForValue(d.y ?? 0);
+    const cy = yAxis.getPixelForValue(this.valueAtPoint(d));
     const color = getColor(d);
 
     if (this.currentIdx >= 0 && this.currentIdx !== idx) {
