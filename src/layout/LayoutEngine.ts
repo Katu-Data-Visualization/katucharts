@@ -559,12 +559,15 @@ export class LayoutEngine {
     const axes = config.xAxis.filter(a => !!a.opposite === opposite);
     if (axes.length === 0) return 0;
 
+    /** A Manhattan plot writes chromosome names where the axis it disables had its labels. */
+    const namesChromosomes = !opposite && config.series.some(s => s._internalType === 'manhattan' && s.showChromosomeLabels !== false);
+
     let height = 0;
     for (const axis of axes) {
       if (axis.visible === false) continue;
       const offset = axis.offset ?? height;
       bandOffsets[config.xAxis.indexOf(axis)] = offset;
-      const hasLabels = axis.labels?.enabled !== false;
+      const hasLabels = axis.labels?.enabled !== false || namesChromosomes;
       const hasTitle = axis.title?.text;
       const hasExplicitRotation = !!(axis.labels?.rotation);
       const fontSize = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);

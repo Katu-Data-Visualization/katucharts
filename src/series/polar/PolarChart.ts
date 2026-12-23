@@ -21,7 +21,7 @@ import {
 const POLAR_TICK_SI = d3Format('~s');
 function formatPolarTick(v: number): string {
   if (v === 0) return '0';
-  return v >= 1000 ? POLAR_TICK_SI(v).replace('G', 'B') : String(v);
+  return v >= 1000 ? POLAR_TICK_SI(v).replace('G', 'B') : String(correctFloat(v));
 }
 
 function formatPolarDataLabel(v: number): string {
@@ -43,7 +43,7 @@ function computePolarNiceTicks(rawMax: number): { ticks: number[]; niceMax: numb
   else niceStep = 10 * magnitude;
   const niceMax = Math.max(niceStep, Math.floor(rawMax / niceStep) * niceStep);
   const gridMax = rawMax * 1.15;
-  const ticks = niceMax > 0 ? [Math.round(niceMax * 1e6) / 1e6] : [];
+  const ticks = niceMax > 0 ? [correctFloat(niceMax)] : [];
   return { ticks, niceMax, gridMax };
 }
 
@@ -144,7 +144,7 @@ export class PolarChart extends BaseSeries {
   private sharedScale(spans: Map<PolarChart, RadialSpan[]>): { spokes: number; ticks: number[]; gridMin: number; gridMax: number } {
     const spokes = Math.max(this.data.length, ...Array.from(spans.values(), own => own.length));
     let rawMin = 0;
-    let rawMax = 1;
+    let rawMax = 0;
     let allPercent = true;
     for (const [s, own] of spans) {
       if (s.config.stacking !== 'percent') allPercent = false;
@@ -153,6 +153,7 @@ export class PolarChart extends BaseSeries {
         rawMax = Math.max(rawMax, top);
       }
     }
+    if (rawMax === 0 && rawMin === 0) rawMax = 1;
     const axisCfg = this.context.yAxis?.config;
     const autoMax = allPercent ? 100 : computePolarNiceTicks(rawMax).gridMax;
     /** Below zero the axis starts under the lowest value, so that it does not collapse into the centre. */
@@ -317,7 +318,7 @@ export class PolarChart extends BaseSeries {
     }
 
     if (markerEnabled) {
-      const minMarkerValue = Math.max(1, arrayMax(tops, 1)) * 0.02 + lowest;
+      const minMarkerValue = Math.max(0, arrayMax(tops, 0)) * 0.02 + lowest;
       const isHidden = (d: PointOptions, i: number): boolean => d.y == null || tops[i] < minMarkerValue;
       const points = g.selectAll('.katucharts-polar-point')
         .data(data)
@@ -486,7 +487,7 @@ export class PolarChart extends BaseSeries {
     const placed: { x: number; y: number }[] = [];
     const collisionRadius = 16;
     const labelPadding = 6;
-    const dataMax = Math.max(1, arrayMax(data.map(d => Math.abs(d.y ?? 0)), 1));
+    const dataMax = arrayMax(data.map(d => Math.abs(d.y ?? 0)), 0);
     const minVisibleValue = dataMax * 0.02;
     const smallCutoff = dataMax * 0.5;
 

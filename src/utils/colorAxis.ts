@@ -4,7 +4,8 @@
  */
 
 import type { ColorAxisOptions, InternalConfig } from '../types/options';
-import { stepValues, arrayMin, arrayMax } from './math';
+import { stepValues, arrayMin, arrayMax, correctFloat, decimalPlaces } from './math';
+import { scaleLabels } from './format';
 import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from './chartText';
 
 /** Bar, tick marks and one line of labels of a horizontal heatmap color axis. */
@@ -57,9 +58,9 @@ export function mapValues(data: any[]): number[] {
   return data.map(d => d.y ?? d.value).filter(v => v != null);
 }
 
-export function colorAxisTicks(minVal: number, maxVal: number): { ticks: number[]; precision: number } {
+export function colorAxisTicks(minVal: number, maxVal: number): { ticks: number[]; labels: string[] } {
   const range = maxVal - minVal;
-  if (!(range > 0)) return { ticks: [minVal], precision: 0 };
+  if (!(range > 0)) return { ticks: [minVal], labels: scaleLabels([minVal], v => String(correctFloat(v))) };
 
   const ticks: number[] = [];
   const rawStep = range / 6;
@@ -67,7 +68,7 @@ export function colorAxisTicks(minVal: number, maxVal: number): { ticks: number[
   const nice = ([1, 2, 2.5, 5, 10].find(n => n * mag >= rawStep) ?? 10) * mag;
   const tickStart = Math.ceil(minVal / nice) * nice;
   for (const v of stepValues(tickStart, maxVal, nice, 1000, nice * 0.01)) {
-    ticks.push(Math.round(v * 1e6) / 1e6);
+    ticks.push(correctFloat(v));
   }
   /**
    * Only pin the exact min/max endpoints when they are not already represented
@@ -76,7 +77,8 @@ export function colorAxisTicks(minVal: number, maxVal: number): { ticks: number[
    */
   if (ticks.length === 0 || ticks[0] - minVal > nice * 0.5) ticks.unshift(minVal);
   if (maxVal - ticks[ticks.length - 1] > nice * 0.5) ticks.push(maxVal);
-  return { ticks, precision: nice >= 1 ? 0 : nice >= 0.1 ? 1 : 2 };
+  const decimals = Math.min(100, decimalPlaces(correctFloat(nice)));
+  return { ticks, labels: scaleLabels(ticks, v => v.toFixed(decimals)) };
 }
 
 function labelFontPx(cfg: any): number {
@@ -86,14 +88,18 @@ function labelFontPx(cfg: any): number {
 /** Space a vertical heatmap color axis needs right of the plot. */
 export function heatmapColorAxisWidth(cfg: ColorAxisOptions | undefined, data: any[]): number {
   const { min, max } = colorAxisRange(cfg, heatmapValues(data));
-  const { ticks, precision } = colorAxisTicks(min, max);
+  const { labels } = colorAxisTicks(min, max);
   const px = labelFontPx(cfg);
-  return HEATMAP_VERTICAL_LABEL_X + Math.max(...ticks.map(t => measureTextWidth(t.toFixed(precision), px))) + 4;
+  return HEATMAP_VERTICAL_LABEL_X + Math.max(...labels.map(label => measureTextWidth(label, px))) + 4;
 }
 
-export function formatMapColorAxisLabel(cfg: any, value: number): string {
+/** Labels of the lower end, the middle and the upper end of a map color axis. */
+export function mapColorAxisLabels(cfg: any, min: number, max: number): string[] {
+  const values = [min, (min + max) / 2, max];
   const formatter = cfg?.labels?.formatter;
-  return formatter ? String(formatter.call({ value }) ?? '') : String(Math.round(value));
+  return formatter
+    ? values.map(value => String(formatter.call({ value }) ?? ''))
+    : scaleLabels(values, v => String(Math.round(v)));
 }
 
 /** The color axis a map series of this chart will draw, or null when there is none. */
@@ -111,7 +117,7 @@ export function mapColorAxisSpace(config: InternalConfig): { horizontal: boolean
     }
     const { min, max } = colorAxisRange(cfg, values);
     const px = labelFontPx(cfg);
-    const labels = [min, (min + max) / 2, max].map(v => measureTextWidth(formatMapColorAxisLabel(cfg, v), px));
+    const labels = mapColorAxisLabels(cfg, min, max).map(label => measureTextWidth(label, px));
     const barWidth = cfg.width ?? 12;
     const titleHalf = cfg.title?.text ? measureTextWidth(cfg.title.text, 10) / 2 : 0;
     width = Math.max(width, MAP_COLOR_AXIS_GAP + Math.max(barWidth + 4 + Math.max(...labels), barWidth / 2 + titleHalf) + 4);

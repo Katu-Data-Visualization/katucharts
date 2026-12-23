@@ -838,7 +838,7 @@ export class FunnelChart extends BaseSeries {
     const animate = this.context.animate;
     const totalHeight = plotArea.height * 0.8;
     const segmentHeight = totalHeight / (data.length || 1);
-    const maxValue = Math.max(1, arrayMax(data.map(d => d.y), 1));
+    const maxValue = Math.max(0, arrayMax(data.map(d => d.y), 0)) || 1;
     const startY = (plotArea.height - totalHeight) / 2;
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 

@@ -1,6 +1,6 @@
 import { timeFormat as d3TimeFormat, utcFormat as d3UtcFormat } from 'd3-time-format';
 import { format as d3Format } from 'd3-format';
-import { decimalPlaces } from './math';
+import { correctFloat, decimalPlaces } from './math';
 
 /**
  * Whether dates are interpreted/formatted in UTC. Defaults to true to match
@@ -96,6 +96,40 @@ export function siFormat(value: number): string {
   return String(value);
 }
 
+/** From this size on, numbers on a scale are shortened (120k, 2.5M). */
+const SHORTEN_FROM = 1e5;
+
+/**
+ * Labels of the numbers along a scale (color axis, gauge). They are written with
+ * `plain`, shortened when they are large, and get more digits when that would
+ * print two different numbers the same.
+ */
+export function scaleLabels(values: number[], plain: (value: number) => string): string[] {
+  const distinct = new Set(values).size;
+  const tellsApart = (labels: string[]) => new Set(labels).size === distinct;
+  const large = values.some(v => Math.abs(v) >= SHORTEN_FROM);
+  const labels = values.map(large ? siFormat : plain);
+  if (tellsApart(labels)) return labels;
+  const range = Math.max(...values) - Math.min(...values);
+  const decimals = Math.min(100, Math.max(0, 2 - Math.floor(Math.log10(range))));
+  return values.map(v => numberFormat(parseFloat(v.toFixed(decimals))));
+}
+
+/** `toFixed` for a single number of any size: large ones lose the decimals, small ones keep three digits. */
+export function fixedOrSignificant(value: number, decimals: number, large: (value: number) => string): string {
+  const abs = Math.abs(value);
+  if (abs >= SHORTEN_FROM) return large(value);
+  if (abs > 0 && abs < Math.pow(10, -decimals)) return numberFormat(parseFloat(value.toPrecision(3)));
+  return value.toFixed(decimals);
+}
+
+/** A sum, without the noise of adding decimals: six digits, or all of them when it has more before the point. */
+export function formatTotal(total: number): string {
+  return Math.abs(total) >= SHORTEN_FROM
+    ? numberFormat(Math.round(total))
+    : numberFormat(correctFloat(parseFloat(total.toPrecision(6))));
+}
+
 const TEMPLATE_RE = /\{([^}]+)\}/g;
 const DATE_SPECIFIER_RE = /%[A-Za-z]/;
 
@@ -143,7 +177,7 @@ export function templateFormat(
         out = String(val);
       }
     } else {
-      out = String(val);
+      out = String(typeof val === 'number' ? correctFloat(val) : val);
     }
     return escapeValues ? escapeHtml(out) : out;
   });

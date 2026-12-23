@@ -6,10 +6,10 @@ import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, ColorAxisOptions, BorderRadiusOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { arrayMax, arrayMin } from '../../utils/math';
+import { arrayMax, arrayMin, correctFloat } from '../../utils/math';
 import { cellValue, colorAxisRange, colorAxisTicks, heatmapRow, heatmapValues, isHeatmapColorAxisShown } from '../../utils/colorAxis';
 import { ENTRY_DURATION, ENTRY_STAGGER_PER_ITEM, HOVER_DURATION, EASE_HOVER } from '../../core/animationConstants';
-import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, parseFontSizePx, readableTextColor } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx, readableTextColor } from '../../utils/chartText';
 
 interface CellBox {
   x: number;
@@ -22,6 +22,24 @@ function resolveBorderRadius(val: number | BorderRadiusOptions | undefined): num
   if (val === undefined) return 4;
   if (typeof val === 'number') return val;
   return val.radius ?? 4;
+}
+
+/**
+ * Which labels of a horizontal color axis have room: both ends, which are aligned
+ * inwards, and those between them that stay clear of the ones already placed.
+ */
+function labelsThatFit(centres: number[], widths: number[], gap = 2): Set<number> {
+  const last = centres.length - 1;
+  const shown = new Set([0, last]);
+  let end = centres[0] + widths[0];
+  const limit = centres[last] - widths[last];
+  for (let i = 1; i < last; i++) {
+    const half = widths[i] / 2;
+    if (centres[i] - half < end + gap || centres[i] + half > limit - gap) continue;
+    shown.add(i);
+    end = centres[i] + half;
+  }
+  return shown;
 }
 
 export class HeatmapChart extends BaseSeries {
@@ -282,7 +300,7 @@ export class HeatmapChart extends BaseSeries {
     }
 
     const useLog = colorAxisCfg.type === 'logarithmic';
-    const safeMin = useLog ? Math.max(domainLo, 1e-10) : domainLo;
+    const safeMin = useLog && !(domainLo > 0) ? Math.min(1e-10, domainHi / 1e3) : domainLo;
     const buildNorm = () => useLog
       ? scaleLog().domain([safeMin, domainHi]).clamp(true)
       : scaleLinear().domain([domainLo, domainHi]).clamp(true);
@@ -291,7 +309,7 @@ export class HeatmapChart extends BaseSeries {
       const stops = colorAxisCfg.stops;
       const norm = buildNorm();
       return (v: number) => {
-        const t = norm(useLog ? Math.max(v, 1e-10) : v) as number;
+        const t = norm(useLog ? Math.max(v, safeMin) : v) as number;
         let i = 0;
         for (; i < stops.length - 1; i++) {
           if (t <= stops[i + 1][0]) break;
@@ -306,7 +324,7 @@ export class HeatmapChart extends BaseSeries {
     if (colorAxisCfg.minColor && colorAxisCfg.maxColor) {
       const interp = interpolateRgb(colorAxisCfg.minColor, colorAxisCfg.maxColor);
       const norm = buildNorm();
-      return (v: number) => interp(norm(useLog ? Math.max(v, 1e-10) : v) as number);
+      return (v: number) => interp(norm(useLog ? Math.max(v, safeMin) : v) as number);
     }
 
     const domain = reversed ? [maxVal, minVal] : [minVal, maxVal];
@@ -347,7 +365,7 @@ export class HeatmapChart extends BaseSeries {
     const fontColor = (labelStyle.color as string) || this.autoLabelColor();
 
     const range = maxVal - minVal;
-    const { ticks, precision } = colorAxisTicks(minVal, maxVal);
+    const { ticks, labels } = colorAxisTicks(minVal, maxVal);
 
     if (colorAxisCfg.dataClasses && colorAxisCfg.dataClasses.length > 0) {
       const classes = colorAxisCfg.dataClasses;
@@ -422,7 +440,7 @@ export class HeatmapChart extends BaseSeries {
           .attr('x', x + barWidth + 7).attr('y', ty + 4)
           .attr('font-size', fontSize).attr('fill', fontColor)
           .attr('text-anchor', 'start')
-          .text(ticks[i].toFixed(precision));
+          .text(labels[i]);
       }
     } else {
       const barHeight = 12;
@@ -456,18 +474,21 @@ export class HeatmapChart extends BaseSeries {
         .attr('stroke', '#ccc').attr('stroke-width', 0.5)
         .attr('rx', 2);
 
+      const tickX = ticks.map(tick => x + (range === 0 ? 0.5 : (tick - minVal) / range) * barWidth);
+      const shown = labelsThatFit(tickX, labels.map(label => measureTextWidth(label, parseFontSizePx(fontSize))));
+
       for (let i = 0; i < ticks.length; i++) {
-        const positionFraction = range === 0 ? 0.5 : (ticks[i] - minVal) / range;
-        const tx = x + positionFraction * barWidth;
+        const tx = tickX[i];
         axisGroup.append('line')
           .attr('x1', tx).attr('y1', y + barHeight + 8)
           .attr('x2', tx).attr('y2', y + barHeight + 16)
           .attr('stroke', '#999').attr('stroke-width', 0.5);
+        if (!shown.has(i)) continue;
         axisGroup.append('text')
           .attr('x', tx).attr('y', y + barHeight + 30)
           .attr('font-size', fontSize).attr('fill', fontColor)
           .attr('text-anchor', i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle')
-          .text(ticks[i].toFixed(precision));
+          .text(labels[i]);
       }
     }
   }
@@ -511,7 +532,7 @@ export class HeatmapChart extends BaseSeries {
             x: d.x, y: d.y, value: val,
           }));
         }
-        return String(val);
+        return String(correctFloat(val));
       });
   }
 

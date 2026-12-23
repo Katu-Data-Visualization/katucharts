@@ -17,6 +17,12 @@ export function correctFloat(value: number): number {
   return Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(14)) : value;
 }
 
+/** Smallest of 1, 2, 5 or 10 times a power of ten that is at least `value`. */
+export function niceStep(value: number): number {
+  const magnitude = Math.pow(10, Math.floor(Math.log10(value)));
+  return correctFloat((([1, 2, 5].find(n => n * magnitude >= value * (1 - 1e-9))) ?? 10) * magnitude);
+}
+
 export function isNumber(value: unknown): value is number {
   return typeof value === 'number' && isFinite(value);
 }

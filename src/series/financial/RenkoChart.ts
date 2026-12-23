@@ -13,7 +13,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
-import { arrayMin, arrayMax, correctFloat } from '../../utils/math';
+import { arrayMin, arrayMax, correctFloat, niceStep } from '../../utils/math';
 
 interface RenkoBrick {
   index: number;
@@ -21,6 +21,12 @@ interface RenkoBrick {
   bottom: number;
   top: number;
 }
+
+const MAX_BRICKS = 100000;
+
+/** Price ranges for which bricks of one unit show the moves without becoming hairlines. */
+const MIN_UNIT_RANGE = 3;
+const MAX_UNIT_RANGE = 500;
 
 export class RenkoChart extends BaseSeries {
   private bricks: RenkoBrick[] = [];
@@ -36,7 +42,6 @@ export class RenkoChart extends BaseSeries {
   processData(): void {
     super.processData();
 
-    let brickSize = Number((this.config as any).brickSize ?? 1);
     const closes = this.data
       .map(d => (d as any).close ?? d.y)
       .filter((v): v is number => v !== null && v !== undefined);
@@ -44,19 +49,7 @@ export class RenkoChart extends BaseSeries {
     this.bricks = [];
     if (closes.length < 2) return;
 
-    /**
-     * A non-positive or non-finite brick size makes `Math.abs(diff) / brickSize`
-     * infinite and the inner loop never terminates (memory exhaustion). Fall
-     * back to a sane size derived from the price range, and hard-cap the brick
-     * count so a pathologically tiny brickSize can't explode the DOM either.
-     */
-    if (!Number.isFinite(brickSize) || brickSize <= 0) {
-      const lo = arrayMin(closes, Infinity);
-      const hi = arrayMax(closes, -Infinity);
-      const range = hi - lo;
-      brickSize = range > 0 ? range / 50 : 1;
-    }
-    const MAX_BRICKS = 100000;
+    const brickSize = this.resolveBrickSize(closes);
 
     /**
      * Brick edges are whole multiples of brickSize, so they are counted as
@@ -67,14 +60,14 @@ export class RenkoChart extends BaseSeries {
     let lastEdge = Math.floor(closes[0] / brickSize + EPSILON);
     let brickIndex = 0;
 
-    for (let i = 1; i < closes.length && this.bricks.length < MAX_BRICKS; i++) {
+    for (let i = 1; i < closes.length; i++) {
       const diff = closes[i] / brickSize - lastEdge;
-      const numBricks = Math.min(MAX_BRICKS, Math.floor(Math.abs(diff) + EPSILON));
+      const numBricks = Math.floor(Math.abs(diff) + EPSILON);
 
       if (numBricks >= 1) {
         const direction: 'up' | 'down' = diff > 0 ? 'up' : 'down';
         const step = direction === 'up' ? 1 : -1;
-        for (let b = 0; b < numBricks && this.bricks.length < MAX_BRICKS; b++) {
+        for (let b = 0; b < numBricks; b++) {
           const bottomEdge = direction === 'up' ? lastEdge : lastEdge - 1;
           this.bricks.push({
             index: brickIndex++,
@@ -86,6 +79,22 @@ export class RenkoChart extends BaseSeries {
         }
       }
     }
+  }
+
+  /**
+   * A configured brickSize is used as given, unless the price moves would build
+   * more than MAX_BRICKS of them. Without one the size is 1, or a round fraction
+   * of the price range when prices are too large or too close together for it.
+   */
+  private resolveBrickSize(closes: number[]): number {
+    const range = arrayMax(closes, 0) - arrayMin(closes, 0);
+    if (!(range > 0 && Number.isFinite(range))) return 1;
+    const configured = Number((this.config as any).brickSize);
+    if (configured > 0) {
+      const travelled = closes.reduce((sum, close, i) => sum + (i > 0 ? Math.abs(close - closes[i - 1]) : 0), 0);
+      if (travelled / configured <= MAX_BRICKS) return configured;
+    }
+    return range >= MIN_UNIT_RANGE && range <= MAX_UNIT_RANGE ? 1 : niceStep(range / 50);
   }
 
   render(): void {

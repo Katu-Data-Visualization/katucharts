@@ -13,7 +13,7 @@ import { BaseSeries } from '../../BaseSeries';
 import type { InternalSeriesConfig } from '../../../types/options';
 import { getColorInterpolator } from './CircosColorScales';
 import type { CircosColorScaleName } from './CircosTypes';
-import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, readableTextColor } from '../../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx, readableTextColor } from '../../../utils/chartText';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -29,6 +29,9 @@ interface HeatmapRow {
   values: number[];
   color?: string;
 }
+
+/** Distance from the ring to the row labels. */
+const ROW_LABEL_GAP = 12;
 
 export class CircosHeatmapChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
@@ -49,12 +52,18 @@ export class CircosHeatmapChart extends BaseSeries {
       ? resolvePercent(sizePct, Math.min(plotArea.width, plotArea.height))
       : Math.min(plotArea.width, plotArea.height);
     const labelMargin = Math.max(15, maxDim * 0.05);
-    const outerRadius = maxDim / 2 - labelMargin;
 
     const columns: string[] = cfg.columns || this.data[0]?.custom?.columns || [];
     const rows: HeatmapRow[] = cfg.rows || this.data[0]?.custom?.rows || [];
 
     if (columns.length === 0 || rows.length === 0) return;
+
+    /** Row labels stand outside the ring, which leaves them room for up to a quarter of the plot. */
+    const labelSpace = Math.max(10, Math.min(18, maxDim * 0.03));
+    const labelPx = parseFontSizePx(DEFAULT_CHART_TEXT_SIZE);
+    const bound = Math.min(plotArea.width, plotArea.height) / 2;
+    const widestLabel = Math.min(Math.max(...rows.map(row => measureTextWidth(String(row.id), labelPx))), bound / 2);
+    const outerRadius = Math.min(maxDim / 2 - labelMargin, bound - widestLabel - ROW_LABEL_GAP + labelSpace);
 
     const nCols = columns.length;
     const nRows = rows.length;
@@ -62,7 +71,6 @@ export class CircosHeatmapChart extends BaseSeries {
     const rowGapRad = (rowGapDeg * Math.PI) / 180;
     const innerRadiusRatio: number = cfg.innerRadius ?? 0.3;
     const innerRadius = outerRadius * innerRadiusRatio;
-    const labelSpace = Math.max(10, Math.min(18, maxDim * 0.03));
     const ringAreaOuter = outerRadius - labelSpace;
     const ringAreaInner = innerRadius;
 
@@ -140,7 +148,7 @@ export class CircosHeatmapChart extends BaseSeries {
       }
     }
 
-    this.renderRowLabels(g, rows, rowAngle, rowGapRad, ringAreaOuter + 12);
+    this.renderRowLabels(g, rows, rowAngle, rowGapRad, ringAreaOuter + ROW_LABEL_GAP);
     const firstRowFills = columns.map((_, ci) => interpolator(valueScale(rows[0].values[ci] ?? 0)));
     this.renderColumnLabels(g, columns, ringAreaInner, colHeight, rowAngle, firstRowFills);
 

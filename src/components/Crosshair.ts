@@ -2,6 +2,7 @@ import { Selection } from 'd3-selection';
 import type { CrosshairOptions, PlotArea } from '../types/options';
 import { EventBus } from '../core/EventBus';
 import { resolveDashArray } from '../utils/dash';
+import { fixedOrSignificant, numberFormat } from '../utils/format';
 
 export class Crosshair {
   private xLine: Selection<SVGLineElement, unknown, null, undefined> | null = null;
@@ -170,7 +171,7 @@ export class Crosshair {
     } else if (labelCfg.format) {
       text = labelCfg.format.replace(/\{value\}/g, String(value));
     } else {
-      text = typeof value === 'number' ? value.toFixed(2) : String(value);
+      text = typeof value === 'number' ? fixedOrSignificant(value, 2, v => numberFormat(Math.round(v))) : String(value);
     }
 
     const padding = labelCfg.padding ?? 4;

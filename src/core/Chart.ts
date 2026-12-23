@@ -33,7 +33,7 @@ import {
   type UserSeries, type RuntimeSeriesConfig,
 } from './userOptions';
 import { isIndicatorType } from '../indicators/expandIndicators';
-import { templateFormat, stripHtmlTags, numberFormat, getUseUTC, setUseUTC } from '../utils/format';
+import { templateFormat, stripHtmlTags, formatTotal, getUseUTC, setUseUTC } from '../utils/format';
 import {
   NON_CARTESIAN_TYPES,
   SELF_RENDERED_DATALABEL_TYPES,
@@ -925,7 +925,7 @@ export class Chart {
     if (this.options.chart.numberFormatter) {
       return this.options.chart.numberFormatter(total);
     }
-    return numberFormat(total, 0, '.', ',');
+    return formatTotal(total);
   }
 
   private renderStackLabels(): void {
