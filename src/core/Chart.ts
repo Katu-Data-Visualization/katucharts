@@ -1274,6 +1274,8 @@ export class Chart {
     }
     const parser = new OptionsParser();
     const external = this.optionsToExternal();
+    // A responsive pass starts from the full user options: what a rule that no longer matches set must not linger.
+    if (this.isResponsiveUpdate) delete external.exporting;
     const merged = deepMerge(external, options) as KatuChartsOptions;
     if (Array.isArray(options.series) && Array.isArray(merged.series) && Array.isArray(external.series)) {
       for (let i = 0; i < options.series.length && i < external.series.length; i++) {

@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import KatuCharts from '../src/index';
+import { ExportModule } from '../src/export/Export';
+
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as any;
+
+(SVGElement.prototype as any).getBBox = () => ({ x: 0, y: 0, width: 0, height: 0 });
+HTMLCanvasElement.prototype.getContext = () => null as any;
+
+const charts: any[] = [];
+const chart = (options: any) => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const c = KatuCharts.chart(host, { chart: { animation: false, width: 400, height: 300 }, ...options });
+  charts.push(c);
+  return c as any;
+};
+const csv = (type: string, data: any[], options: any = {}) => chart({ series: [{ type, name: 'S', data }], ...options }).getCSV();
+
+afterEach(() => {
+  while (charts.length) charts.pop().destroy();
+  document.body.innerHTML = '';
+});
+
+describe('ExportModule tables', () => {
+  it('keeps points that share an x value', () => {
+    expect(ExportModule.getCSV([{ name: 's', data: [{ x: 1, y: 10 }, { x: 1, y: 20 }, { x: 2, y: 5 }] }]))
+      .toBe('Category,s\n1,10\n1,20\n2,5');
+  });
+
+  it('lines the series up and leaves gaps empty', () => {
+    const series = [
+      { name: 'a', data: [{ x: 1, y: 1 }, { x: 2, y: null }] },
+      { name: 'b', data: [{ x: 2, y: 4 }, { x: 3, y: -1e-7 }, { name: 'n', y: 1.5 }] },
+    ];
+    expect(ExportModule.getCSV(series, { itemDelimiter: ';', decimalPoint: ',' }))
+      .toBe('Category;a;b\n1;1;\n2;;4\n3;;-1e-7\nn;;1,5');
+    expect(ExportModule.getDataRows(series)[1]).toEqual(['1', 1, null]);
+    expect(ExportModule.getTable(series)).toContain('<tr><td>1</td><td>1</td><td></td></tr>');
+  });
+
+  it('asks the header formatter for every column', () => {
+    const columnHeaderFormatter = vi.fn((s: any, key?: string) => (key === 'low' ? 'Min' : false));
+    const series = [{ name: 's', valueKeys: ['low', 'high'], data: [{ x: 1, low: 2, high: 3 }] }];
+    expect(ExportModule.getCSV(series, { columnHeaderFormatter })).toBe('Category,Min,s (high)\n1,2,3');
+    expect(columnHeaderFormatter.mock.calls[0].slice(1)).toEqual(['low', 2]);
+  });
+});
+
+describe('chart data export', () => {
+  it('writes the values each series type has', () => {
+    expect(csv('heatmap', [[0, 0, 5], [0, 1, 7]])).toBe('Category,S (y),S (value)\n0,0,5\n0,1,7');
+    expect(csv('arearange', [[1, 2, 3]])).toBe('Category,S (low),S (high)\n1,2,3');
+    expect(csv('boxplot', [[1, 2, 3, 4, 5]])).toBe('Category,S (low),S (q1),S (median),S (q3),S (high)\n0,1,2,3,4,5');
+    expect(csv('candlestick', [[1, 2, 5, 1, 4]])).toBe('Category,S (open),S (high),S (low),S (close)\n1,2,5,1,4');
+    expect(csv('bubble', [[1, 2, 3]])).toBe('Category,S (y),S (z)\n1,2,3');
+    expect(csv('treemap', [{ name: 'a', value: 6 }])).toBe('Category,S\na,6');
+    expect(csv('sankey', [['a', 'b', 5]])).toMatch(/^Category,S \(from\),S \(to\),S \(weight\)\n0?,a,b,5$/);
+  });
+
+  it('writes categories and dates instead of raw positions', () => {
+    expect(csv('column', [1, 2], { xAxis: { categories: ['Jan', 'Feb'] } })).toBe('Category,S\nJan,1\nFeb,2');
+    expect(csv('column', [1, 2], { xAxis: { categories: ['Jan'] } })).toBe('Category,S\nJan,1\n1,2');
+    const time = { xAxis: { type: 'datetime' } };
+    expect(csv('line', [[1704067200000, 1]], time)).toBe('Category,S\n2024-01-01 00:00:00,1');
+    expect(csv('line', [[1704067200000, 1]], { ...time, exporting: { csv: { dateFormat: '%Y' } } })).toBe('Category,S\n2024,1');
+  });
+
+  it('escapes the spreadsheet and marks formulas as text', async () => {
+    const blobs: Blob[] = [];
+    const download = vi.spyOn(ExportModule, 'downloadBlob').mockImplementation(blob => { blobs.push(blob); });
+    chart({ series: [{ type: 'column', name: '=1+1', data: [{ name: '<b>', y: -1 }] }] }).exporter.exportXLS('x');
+    download.mockRestore();
+    const html = await new Promise<string>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blobs[0]);
+    });
+    expect(html).toContain(`<td style="mso-number-format:'\\@'">=1+1</td>`);
+    expect(html).toContain('<td>&lt;b&gt;</td><td>-1</td>');
+  });
+
+  it('keeps the exporting options after an update', () => {
+    const c = chart({ series: [{ type: 'line', data: [1] }], exporting: { filename: 'mine', scale: 4 } });
+    c.update({ title: { text: 'new' } });
+    expect(c.exporter.host.getOptions().exporting).toMatchObject({ filename: 'mine', scale: 4 });
+  });
+});

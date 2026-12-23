@@ -4,6 +4,27 @@
 
 import { LicenseManager } from '../license/LicenseManager';
 import { escapeHtml, escapeCsvCell } from '../utils/format';
+import type { ExportingOptions } from '../types/options';
+
+/** A point as the tables read it: `name` or `x` tells its row, `category` is how `x` is shown. */
+export interface ExportPoint {
+  x?: any;
+  y?: any;
+  name?: string;
+  category?: string | number;
+  [valueKey: string]: any;
+}
+
+export interface ExportSeries {
+  name: string;
+  data: ExportPoint[];
+  /** Point fields to export, one column each. Defaults to `y`. */
+  valueKeys?: string[];
+}
+
+export type CSVOptions = NonNullable<ExportingOptions['csv']>;
+
+const DEFAULT_VALUE_KEYS = ['y'];
 
 export class ExportModule {
   private static readonly INLINE_PROPS = [
@@ -268,149 +289,87 @@ export class ExportModule {
     }, 250);
   }
 
-  static exportCSV(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
-    filename: string = 'chart',
-    csvOptions?: {
-      columnHeaderFormatter?: (item: any, key?: string, keyLength?: number) => string | false;
-      dateFormat?: string;
-      itemDelimiter?: string;
-      lineDelimiter?: string;
-      decimalPoint?: string;
-    }
-  ): void {
-    const delimiter = csvOptions?.itemDelimiter ?? ',';
-    const lineDelimiter = csvOptions?.lineDelimiter ?? '\n';
-    const decimalPoint = csvOptions?.decimalPoint ?? '.';
-
-    const headers = ['Category'];
-    seriesData.forEach(s => {
-      if (csvOptions?.columnHeaderFormatter) {
-        const result = csvOptions.columnHeaderFormatter(s, 'y', 1);
-        headers.push(result === false ? (s.name || 'Series') : result);
-      } else {
-        headers.push(s.name || 'Series');
-      }
-    });
-
-    const allX = new Set<any>();
-    for (const s of seriesData) {
-      for (const d of s.data) {
-        allX.add(d.name ?? d.x ?? '');
-      }
-    }
-
-    const formatVal = (val: any): string => {
-      if (val === undefined || val === null) return '';
-      const str = String(val);
-      if (decimalPoint !== '.' && typeof val === 'number') {
-        return str.replace('.', decimalPoint);
-      }
-      return str;
-    };
-
-    const rows: string[][] = [];
-    for (const x of allX) {
-      const row = [String(x)];
-      for (const s of seriesData) {
-        const point = s.data.find(d => (d.name ?? d.x) === x);
-        row.push(point?.y !== undefined && point.y !== null ? formatVal(point.y) : '');
-      }
-      rows.push(row);
-    }
-
-    const csv = [
-      headers.map(h => escapeCsvCell(h, delimiter)).join(delimiter),
-      ...rows.map(r => r.map(c => escapeCsvCell(c, delimiter)).join(delimiter)),
-    ].join(lineDelimiter);
+  static exportCSV(seriesData: ExportSeries[], filename: string = 'chart', csvOptions?: CSVOptions): void {
+    const csv = ExportModule.getCSV(seriesData, csvOptions);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     ExportModule.downloadBlob(blob, `${filename}.csv`);
   }
 
-  static getCSV(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
-    csvOptions?: {
-      columnHeaderFormatter?: (item: any, key?: string, keyLength?: number) => string | false;
-      dateFormat?: string;
-      itemDelimiter?: string;
-      lineDelimiter?: string;
-      decimalPoint?: string;
-    }
-  ): string {
+  static getCSV(seriesData: ExportSeries[], csvOptions?: CSVOptions): string {
     const delimiter = csvOptions?.itemDelimiter ?? ',';
-    const lineDelimiter = csvOptions?.lineDelimiter ?? '\n';
     const decimalPoint = csvOptions?.decimalPoint ?? '.';
 
-    const headers = ['Category'];
-    seriesData.forEach(s => {
-      if (csvOptions?.columnHeaderFormatter) {
-        const result = csvOptions.columnHeaderFormatter(s, 'y', 1);
-        headers.push(result === false ? (s.name || 'Series') : result);
-      } else {
-        headers.push(s.name || 'Series');
-      }
-    });
-
-    const allX = new Set<any>();
-    for (const s of seriesData) {
-      for (const d of s.data) {
-        allX.add(d.name ?? d.x ?? '');
-      }
-    }
-
-    const formatVal = (val: any): string => {
-      if (val === undefined || val === null) return '';
-      const str = String(val);
-      if (decimalPoint !== '.' && typeof val === 'number') {
-        return str.replace('.', decimalPoint);
-      }
-      return str;
+    const formatCell = (cell: any): string => {
+      if (typeof cell !== 'number') return escapeCsvCell(cell, delimiter);
+      const text = String(cell).replace('.', decimalPoint);
+      return text.includes(delimiter) ? `"${text}"` : text;
     };
 
-    const rows: string[][] = [];
-    for (const x of allX) {
-      const row = [String(x)];
-      for (const s of seriesData) {
-        const point = s.data.find(d => (d.name ?? d.x) === x);
-        row.push(point?.y !== undefined && point.y !== null ? formatVal(point.y) : '');
-      }
-      rows.push(row);
-    }
-
-    return [
-      headers.map(h => escapeCsvCell(h, delimiter)).join(delimiter),
-      ...rows.map(r => r.map(c => escapeCsvCell(c, delimiter)).join(delimiter)),
-    ].join(lineDelimiter);
+    const headers = ExportModule.getHeaders(seriesData, csvOptions?.columnHeaderFormatter);
+    return [headers, ...ExportModule.getRows(seriesData)]
+      .map(row => row.map(formatCell).join(delimiter))
+      .join(csvOptions?.lineDelimiter ?? '\n');
   }
 
-  static getDataRows(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[]
-  ): (string | number | null)[][] {
-    const headers: (string | number | null)[] = ['Category'];
-    seriesData.forEach(s => headers.push(s.name || 'Series'));
+  static getDataRows(seriesData: ExportSeries[]): (string | number | null)[][] {
+    const rows = ExportModule.getRows(seriesData).map(([label, ...values]) => [String(label), ...values]);
+    return [ExportModule.getHeaders(seriesData), ...rows];
+  }
 
-    const allX = new Set<any>();
+  private static getHeaders(
+    seriesData: ExportSeries[],
+    formatter?: CSVOptions['columnHeaderFormatter']
+  ): string[] {
+    const headers = ['Category'];
     for (const s of seriesData) {
+      const keys = s.valueKeys ?? DEFAULT_VALUE_KEYS;
+      for (const key of keys) {
+        const custom = formatter?.(s, key, keys.length);
+        const name = s.name || 'Series';
+        if (custom !== undefined && custom !== false) headers.push(custom);
+        else headers.push(keys.length > 1 ? `${name} (${key})` : name);
+      }
+    }
+    return headers;
+  }
+
+  /**
+   * One row per name or x value, holding the points of every series there. When a
+   * series repeats a value, its nth point goes to the nth row of that value.
+   */
+  private static getRows(seriesData: ExportSeries[]): any[][] {
+    const width = seriesData.reduce((sum, s) => sum + (s.valueKeys ?? DEFAULT_VALUE_KEYS).length, 1);
+    const rows: any[][] = [];
+    const rowsByKey = new Map<any, any[][]>();
+    let column = 1;
+
+    for (const s of seriesData) {
+      const keys = s.valueKeys ?? DEFAULT_VALUE_KEYS;
+      const used = new Map<any, number>();
+
       for (const d of s.data) {
-        allX.add(d.name ?? d.x ?? '');
-      }
-    }
+        const key = d.name ?? d.x ?? '';
+        const nth = used.get(key) ?? 0;
+        used.set(key, nth + 1);
 
-    const rows: (string | number | null)[][] = [headers];
-    for (const x of allX) {
-      const row: (string | number | null)[] = [x != null ? String(x) : ''];
-      for (const s of seriesData) {
-        const point = s.data.find(d => (d.name ?? d.x) === x);
-        row.push(point?.y ?? null);
+        let sameKey = rowsByKey.get(key);
+        if (!sameKey) rowsByKey.set(key, sameKey = []);
+        let row = sameKey[nth];
+        if (!row) {
+          row = new Array(width).fill(null);
+          row[0] = d.name ?? d.category ?? key;
+          sameKey.push(row);
+          rows.push(row);
+        }
+        keys.forEach((k, i) => { row[column + i] = d[k] ?? null; });
       }
-      rows.push(row);
+      column += keys.length;
     }
-
     return rows;
   }
 
   static getTable(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
+    seriesData: ExportSeries[],
     tableCaption?: string | boolean
   ): string {
     const rows = ExportModule.getDataRows(seriesData);
@@ -442,7 +401,7 @@ export class ExportModule {
   }
 
   static viewDataTable(
-    seriesData: { name: string; data: { x?: any; y?: any; name?: string }[] }[],
+    seriesData: ExportSeries[],
     container: HTMLElement,
     tableCaption?: string | boolean
   ): HTMLDivElement {
