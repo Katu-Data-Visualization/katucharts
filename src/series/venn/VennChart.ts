@@ -420,6 +420,25 @@ export class VennChart extends BaseSeries {
   }
 
   /**
+   * With one circle mostly inside another, the name of the inner set lands on the
+   * label of the shared part. It moves outwards, away from the shared part, until
+   * the two are clear of each other.
+   */
+  private moveOffSharedLabel(sets: RegionDatum[], shared: RegionDatum | undefined, circles: CircleLayout[], fontPx: number, weight: string): void {
+    if (!shared) return;
+    const sharedBox = labelBox(shared.name, shared.labelX, shared.labelY, parseFontSizePx(DEFAULT_CHART_TEXT_SIZE), 'normal');
+    const sharedWidth = Math.min(...circles.map(c => c.cx + c.r)) - Math.max(...circles.map(c => c.cx - c.r));
+    /** A shared part too narrow for its label shows none. */
+    if (sharedBox.x2 - sharedBox.x1 > sharedWidth) return;
+    for (const set of sets) {
+      const box = labelBox(this.setLabelText(set), set.labelX, set.labelY, fontPx, weight);
+      if (!boxesOverlap(box, sharedBox)) continue;
+      const half = (box.x2 - box.x1) / 2;
+      set.labelX = set.labelX < shared.labelX ? sharedBox.x1 - half : sharedBox.x2 + half;
+    }
+  }
+
+  /**
    * Where each set name goes: inside the plot, and moved up or down a little when
    * another name is in the way. A name with no free place is left out, smallest
    * sets first; hovering its circle still tells it.
@@ -456,12 +475,15 @@ export class VennChart extends BaseSeries {
 
     const setRegions = regions.filter(r => r.sets.length === 1);
     const interLabelRegions = regions.filter(r => r.sets.length >= 2);
+    if (circles.length === 2 && showSetLabels && showIntersectionLabels && dlCfg.allowOverlap !== true) {
+      this.moveOffSharedLabel(setRegions, interLabelRegions[0], circles, parseFontSizePx(dlFontSize), dlFontWeight);
+    }
     const places = showSetLabels
       ? this.placeSetLabels(setRegions, parseFontSizePx(dlFontSize), dlFontWeight, dlCfg.allowOverlap === true)
       : new Map<string, LabelPlace>();
     const namedSets = setRegions.filter(r => places.has(r.key));
     const setBoxes = [...places.values()].map(place => place.box);
-    const crowded = circles.length > 2
+    const crowded = circles.length > 1 && dlCfg.allowOverlap !== true
       ? this.separateIntersectionLabels(interLabelRegions, circles, setBoxes)
       : new Set<string>();
 

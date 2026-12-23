@@ -119,6 +119,24 @@ describe('names', () => {
     }));
   });
 
+  it('of two sets stay clear of the label of what they share', () => {
+    const data = [
+      { sets: ['Dysbiotic'], value: 911, name: 'Dysbiotic (911)' },
+      { sets: ['Healthy'], value: 2227, name: 'Healthy (2227)' },
+      { sets: ['Dysbiotic', 'Healthy'], value: 839, name: 'Shared (839)' },
+    ];
+    /** Without a real box for the shared part, its label goes to the centre the chart computes. */
+    const proto = SVGElement.prototype as any;
+    const { getBBox } = proto;
+    proto.getBBox = () => ({ x: 0, y: 0, width: 0, height: 0 });
+    const { el } = render({ chart: { type: 'venn' }, series: [{ data }] }, PHONE, 190);
+    proto.getBBox = getBBox;
+    const sets = all(el, '.katucharts-venn-set-label').map(box);
+    const [shared] = all(el, '.katucharts-venn-inter-label').map(box);
+    expect(sets).toHaveLength(2);
+    for (const set of sets) expect(set.x1 < shared.x2 && set.x2 > shared.x1 && Math.abs(set.y - shared.y) < 24).toBe(false);
+  });
+
   it('of a three-set Venn are all kept', () => {
     const sets = ['One', 'Two', 'Three'].map(name => ({ sets: [name], value: 10 }));
     expect(all(phone({ chart: { type: 'venn' }, series: [{ data: sets }] }), '.katucharts-venn-set-label')).toHaveLength(3);
