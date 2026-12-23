@@ -26,14 +26,15 @@ function computeKDE(values: number[], bandwidth: number, nPoints: number): { val
   if (values.length === 0) return [];
   const min = arrayMin(values, Infinity);
   const max = arrayMax(values, -Infinity);
-  const range = max - min || 1;
+  const range = max - min || bandwidth * 6;
+  const start = max > min ? min : min - range / 2;
   // Ensure at least 2 points to avoid division by zero in step calculation
   const adjustedNPoints = Math.max(nPoints, 2);
   const step = range / (adjustedNPoints - 1);
   const result: { value: number; density: number }[] = [];
 
   for (let i = 0; i < adjustedNPoints; i++) {
-    const x = min + step * i;
+    const x = start + step * i;
     let sum = 0;
     for (const v of values) {
       sum += gaussianKernel((x - v) / bandwidth);
@@ -45,11 +46,19 @@ function computeKDE(values: number[], bandwidth: number, nPoints: number): { val
 
 function silvermanBandwidth(values: number[]): number {
   const n = values.length;
-  if (n < 2) return 1;
+  if (n < 2) return 0;
   const mean = values.reduce((s, v) => s + v, 0) / n;
   const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / (n - 1);
   const stddev = Math.sqrt(variance);
   return 1.06 * stddev * Math.pow(n, -0.2);
+}
+
+/** Identical values have no spread, so the bandwidth falls back to a sliver of their size. */
+function resolveBandwidth(configured: number | undefined, values: number[]): number {
+  if (configured !== undefined && configured > 0) return configured;
+  const automatic = silvermanBandwidth(values);
+  if (automatic > 0) return automatic;
+  return Math.max(Math.abs(values[0]) * 0.01, 1e-3);
 }
 
 export class ViolinChart extends BaseSeries {
@@ -81,17 +90,13 @@ export class ViolinChart extends BaseSeries {
       if (values.length === 0) continue;
 
       const precomputedKde = d.custom?.kde;
-      let bandwidth = this.config.bandwidth ?? silvermanBandwidth(values);
-      // Guard against zero or negative bandwidth which produces NaN densities
-      if (bandwidth <= 0) {
-        bandwidth = silvermanBandwidth(values);
-      }
+      const bandwidth = resolveBandwidth(this.config.bandwidth, values);
       const kde = precomputedKde || computeKDE(values, bandwidth, resolution);
 
       const cx = xAxis.getPixelForValue(d.x ?? i) + violinOffset + violinWidth / 2;
       const fillColor = d.color || color;
 
-      const maxDensity = Math.max(...kde.map((k: any) => k.density));
+      const maxDensity = arrayMax(kde.map((k: any) => k.density), 0) || 1;
       const halfWidth = violinWidth / 2;
 
       const densityScale = scaleLinear()

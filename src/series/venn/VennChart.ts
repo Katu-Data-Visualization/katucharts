@@ -92,6 +92,11 @@ const DASH_MAP: Record<string, string> = {
   LongDashDotDot: '16,6,2,6,2,6',
 };
 
+/** Order-independent identity of a region; set names may contain any character. */
+function regionKey(sets: string[]): string {
+  return JSON.stringify([...sets].sort());
+}
+
 export class VennChart extends BaseSeries {
   private selectedIndices: Set<number> = new Set();
 
@@ -157,7 +162,7 @@ export class VennChart extends BaseSeries {
         labelX: lx, labelY: ly,
         data: s,
         order: 1,
-        key: s.sets.join('_'),
+        key: regionKey(s.sets),
       });
     }
 
@@ -178,7 +183,7 @@ export class VennChart extends BaseSeries {
         labelX: lens.cx, labelY: lens.cy,
         data: inter,
         order: 2,
-        key: [...inter.sets].sort().join('_'),
+        key: regionKey(inter.sets),
       });
     }
 
@@ -198,7 +203,7 @@ export class VennChart extends BaseSeries {
         labelX: tri.cx, labelY: tri.cy,
         data: inter,
         order: 3,
-        key: [...inter.sets].sort().join('_'),
+        key: regionKey(inter.sets),
       });
     }
 
@@ -484,7 +489,8 @@ export class VennChart extends BaseSeries {
         (textEl as any).__autoHidden = true;
         return;
       }
-      const regionGroup = groupNode.select(`[data-venn-sets="${d.sets.join('_')}"]`).node() as Element | null;
+      const regionGroup = groupNode.selectAll('.katucharts-venn-area')
+        .filter((region: any) => region.key === d.key).node() as Element | null;
       const pathEl = regionGroup?.querySelector('path') as SVGGraphicsElement | null;
       if (!pathEl) return;
       try {
