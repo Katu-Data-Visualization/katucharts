@@ -139,17 +139,25 @@ export class HoverManager {
   private hoverGroup: Selection<SVGGElement, unknown, null, undefined>;
   private halo: Selection<SVGCircleElement, unknown, null, undefined>;
   private hoverMarker: Selection<SVGCircleElement, unknown, null, undefined>;
-  private xPositions: Float64Array;
+  /** Points with a value, in ascending pixel order along the x axis, and their pixels. */
   private validData: PointOptions[];
+  private xPositions: Float64Array;
+  /** On an inverted chart the x axis runs down the plot. */
+  private inverted: boolean;
   currentIdx: number = -1;
 
   constructor(readonly config: HoverManagerConfig) {
     const { group, data, xAxis, plotArea } = config;
 
+    this.inverted = !!xAxis.config._inverted;
     this.validData = data.filter(d => d.y !== null && d.y !== undefined);
-    this.xPositions = new Float64Array(this.validData.length);
-    for (let i = 0; i < this.validData.length; i++) {
-      this.xPositions[i] = xAxis.getPixelForValue(this.validData[i].x ?? i);
+    const positions = Float64Array.from(this.validData, (d, i) => xAxis.getPixelForValue(d.x ?? i));
+    if (positions.some((px, i) => i > 0 && px < positions[i - 1])) {
+      const order = Array.from(positions.keys()).sort((a, b) => positions[a] - positions[b]);
+      this.validData = order.map(i => this.validData[i]);
+      this.xPositions = Float64Array.from(order, i => positions[i]);
+    } else {
+      this.xPositions = positions;
     }
 
     this.hoverGroup = group.append('g').attr('class', 'katucharts-hover-targets');
@@ -190,8 +198,16 @@ export class HoverManager {
     return this.config.series.visible !== false && this.isAttached();
   }
 
-  findCandidate(mx: number, my: number): { idx: number; dist: number } | null {
+  /** Position of a point in the series data, which holds more points than are drawn here. */
+  private dataIndex(idx: number): number {
+    const index = this.config.series.data.indexOf(this.validData[idx]);
+    return index >= 0 ? index : idx;
+  }
+
+  findCandidate(x: number, y: number): { idx: number; dist: number } | null {
     const { yAxis } = this.config;
+    const mx = this.inverted ? y : x;
+    const my = this.inverted ? x : y;
     const arr = this.xPositions;
     if (arr.length === 0) return null;
 
@@ -224,8 +240,7 @@ export class HoverManager {
     if (this.currentIdx < 0) return;
     const { series } = this.config;
     const d = this.validData[this.currentIdx];
-    const dataIndex = series.data.indexOf(d);
-    series.firePointClick(d, dataIndex >= 0 ? dataIndex : this.currentIdx, event);
+    series.firePointClick(d, this.dataIndex(this.currentIdx), event);
   }
 
   showHover(idx: number, event: MouseEvent): void {
@@ -233,13 +248,15 @@ export class HoverManager {
 
     const { series, events, yAxis, haloSize, haloOpacity, hoverRadius, hoverLineWidth, pathSelection, lineWidthPlus, baseLineWidth, getColor } = this.config;
     const d = this.validData[idx];
-    const cx = this.xPositions[idx];
-    const cy = yAxis.getPixelForValue(d.y ?? 0);
+    const alongX = this.xPositions[idx];
+    const alongY = yAxis.getPixelForValue(d.y ?? 0);
+    const cx = this.inverted ? alongY : alongX;
+    const cy = this.inverted ? alongX : alongY;
     const color = getColor(d);
 
     if (this.currentIdx >= 0 && this.currentIdx !== idx) {
       events.emit('point:mouseout', {
-        point: this.validData[this.currentIdx], index: this.currentIdx, series, event,
+        point: this.validData[this.currentIdx], index: this.dataIndex(this.currentIdx), series, event,
       });
     }
 
@@ -266,7 +283,7 @@ export class HoverManager {
     }
 
     events.emit('point:mouseover', {
-      point: d, index: idx, series, event, plotX: cx, plotY: cy,
+      point: d, index: this.dataIndex(idx), series, event, plotX: cx, plotY: cy,
     });
     d.events?.mouseOver?.call(d, event);
     (series.config as any).point?.events?.mouseOver?.call(d, event);
@@ -277,7 +294,7 @@ export class HoverManager {
 
     if (this.currentIdx >= 0) {
       const d = this.validData[this.currentIdx];
-      events.emit('point:mouseout', { point: d, index: this.currentIdx, series, event });
+      events.emit('point:mouseout', { point: d, index: this.dataIndex(this.currentIdx), series, event });
       d.events?.mouseOut?.call(d, event);
       (series.config as any).point?.events?.mouseOut?.call(d, event);
     }

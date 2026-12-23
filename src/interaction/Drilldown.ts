@@ -14,6 +14,8 @@ export class Drilldown {
   private breadcrumbsEl: HTMLDivElement | null = null;
   private container: HTMLElement | null = null;
   private pointClickHandler: (data: any) => void;
+  /** Set while a drill is animating: the points on screen are on their way out, so clicks on them don't count. */
+  busy = false;
 
   constructor(config: DrilldownOptions, events: EventBus, container?: HTMLElement) {
     this.config = config;
@@ -28,6 +30,7 @@ export class Drilldown {
     }
 
     this.pointClickHandler = (data: any) => {
+      if (this.busy) return;
       const drilldownId = data.point.drilldown;
       if (drilldownId && this.drilldownMap.has(drilldownId)) {
         this.drillDown(drilldownId, data);

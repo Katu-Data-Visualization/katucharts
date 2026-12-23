@@ -15,8 +15,8 @@ import type { EventBus } from './EventBus';
 import type { LayoutResult } from '../layout/LayoutEngine';
 import type { BaseSeries } from '../series/BaseSeries';
 import type { AxisInstance } from '../axis/Axis';
-import type { InternalConfig, InternalSeriesConfig } from '../types/options';
-import { OptionsParser } from './OptionsParser';
+import type { InternalConfig, SeriesOptions } from '../types/options';
+import { deepEqual } from './userOptions';
 import { Drilldown } from '../interaction/Drilldown';
 import { Zoom, type ZoomConfig, type ZoomType, type SelectionEvent } from '../interaction/Zoom';
 import { handledClicks } from '../series/BaseSeries';
@@ -35,10 +35,10 @@ export interface InteractionHost {
   getXAxes(): AxisInstance[];
   getYAxes(): AxisInstance[];
   getSeriesInstances(): BaseSeries[];
-  /** Replace the active (internal) series config — used by drilldown. */
-  setSeries(series: InternalSeriesConfig[]): void;
-  /** Destroy series instances, rebuild axes + series, and render everything. */
-  rebuild(): void;
+  /** Shows one series in place of the current ones, one drilldown level deeper. */
+  drillTo(series: SeriesOptions): void;
+  /** Goes back to the series shown at `level` (0 = the original ones). */
+  drillBackTo(level: number): void;
   /** Re-render axes and series for new axis extremes (keeps the layout). */
   redrawExtremes(): void;
   fireEvent(name: string, ...args: any[]): void;
@@ -53,6 +53,7 @@ export class InteractionController {
   private a11yModule: A11yModule | null = null;
   private zoomConfig: ZoomConfig = {};
   private chartClickCleanup: (() => void) | null = null;
+  private drilldownEvents: EventBus | null = null;
 
   constructor(private host: InteractionHost) {}
 
@@ -64,7 +65,35 @@ export class InteractionController {
     this.setupAccessibility();
   }
 
+  /** Picks up the options read at setup that `chart.update` changed. */
+  refresh(before: InternalConfig): void {
+    const options = this.host.getOptions();
+    if (!deepEqual(this.zoomConfig, this.resolveZoomConfig())) {
+      this.zoom?.destroy();
+      this.zoom = null;
+      this.setupZoom();
+    }
+    if (!deepEqual(before.drilldown, options.drilldown)) {
+      this.drilldown?.destroy();
+      this.drilldownEvents?.removeAllListeners();
+      this.drilldown = null;
+      this.setupDrilldown();
+    }
+    if (!deepEqual(before.accessibility, options.accessibility) || before.title?.text !== options.title?.text) {
+      this.setupAccessibility();
+    }
+  }
+
+  refreshAccessibility(): void {
+    this.a11yModule?.refresh();
+  }
+
+  hideFocusOutline(): void {
+    this.a11yModule?.hideFocusOutline();
+  }
+
   destroy(): void {
+    this.a11yModule?.destroy();
     this.drilldown?.destroy();
     this.zoom?.destroy();
     this.chartClickCleanup?.();
@@ -72,7 +101,6 @@ export class InteractionController {
 
   private setupSeriesDimming(): void {
     const events = this.host.getEvents();
-    const inactiveOpacity = this.host.getOptions().plotOptions?.series?.states?.inactive?.opacity ?? 0.2;
     let restoreTimer: ReturnType<typeof setTimeout> | null = null;
 
     /**
@@ -101,6 +129,7 @@ export class InteractionController {
         clearTimeout(restoreTimer);
         restoreTimer = null;
       }
+      const inactiveOpacity = this.host.getOptions().plotOptions?.series?.states?.inactive?.opacity ?? 0.2;
       const list = this.host.getSeriesInstances();
       const hoveredIdx = list.indexOf(hoveredSeries);
       const hoveredRoot = hoveredIdx >= 0 ? linkRoot(list, hoveredIdx) : -1;
@@ -138,69 +167,54 @@ export class InteractionController {
     const cfg = options.drilldown;
     if (!cfg?.series?.length) return;
 
-    const events = this.host.getEvents();
+    const events = this.drilldownEvents = this.host.getEvents().scope();
     const seriesGroup = this.host.getSeriesGroup();
-    this.drilldown = new Drilldown(cfg, events, this.host.getContainer());
+    const drilldown = this.drilldown = new Drilldown(cfg, events, this.host.getContainer());
 
-    const drilldownStack: InternalSeriesConfig[][] = [];
-    const parser = new OptionsParser();
+    /** Series to show at each level below the original ones, and the level on screen. */
+    const levels: SeriesOptions[] = [];
+    let shown = 0;
 
     const drillAnimCfg = cfg.animation;
     const drillDuration = typeof drillAnimCfg === 'object' ? (drillAnimCfg.duration ?? 400) : (drillAnimCfg !== false ? 400 : 0);
 
-    events.on('drilldown:drilldown', (data: any) => {
-      drilldownStack.push([...this.host.getOptions().series]);
+    const showLevel = () => {
+      const target = drilldown.getCurrentLevel();
+      if (target === shown) return;
       this.clearUserExtremes();
+      if (target < shown) this.host.drillBackTo(target);
+      while (shown < target) this.host.drillTo(levels[shown++]);
+      shown = target;
+    };
 
-      if (drillDuration > 0) {
-        seriesGroup.transition().duration(drillDuration / 2)
-          .style('opacity', '0')
-          .on('end', () => {
-            this.performDrillSwap(data, parser);
-            seriesGroup.style('opacity', '0')
-              .transition().duration(drillDuration / 2)
-              .style('opacity', '1');
-          });
-      } else {
-        this.performDrillSwap(data, parser);
+    const change = () => {
+      if (drillDuration <= 0) {
+        showLevel();
+        return;
       }
+      drilldown.busy = true;
+      seriesGroup.transition().duration(drillDuration / 2)
+        .style('opacity', '0')
+        .on('end', () => {
+          showLevel();
+          drilldown.busy = false;
+          seriesGroup.style('opacity', '0')
+            .transition().duration(drillDuration / 2)
+            .style('opacity', '1');
+        });
+    };
+
+    events.on('drilldown:drilldown', (data: any) => {
+      levels.length = drilldown.getCurrentLevel() - 1;
+      levels.push(data.seriesOptions);
+      change();
       this.host.fireEvent('drilldown', data);
     });
 
     events.on('drilldown:drillup', () => {
-      const prev = drilldownStack.pop();
-      if (prev) {
-        this.host.setSeries(prev);
-      }
-      this.clearUserExtremes();
-
-      if (drillDuration > 0) {
-        seriesGroup.transition().duration(drillDuration / 2)
-          .style('opacity', '0')
-          .on('end', () => {
-            this.host.rebuild();
-            seriesGroup.style('opacity', '0')
-              .transition().duration(drillDuration / 2)
-              .style('opacity', '1');
-          });
-      } else {
-        this.host.rebuild();
-      }
+      change();
       this.host.fireEvent('drillup');
     });
-  }
-
-  private performDrillSwap(data: any, parser: OptionsParser): void {
-    const options = this.host.getOptions();
-    const newSeries = data.seriesOptions;
-    const parsed = parser.parse({
-      chart: options.chart,
-      xAxis: options.xAxis,
-      yAxis: options.yAxis,
-      series: [newSeries],
-    });
-    this.host.setSeries(parsed.series);
-    this.host.rebuild();
   }
 
   /**
@@ -352,6 +366,8 @@ export class InteractionController {
   }
 
   private setupAccessibility(): void {
+    this.a11yModule?.destroy();
+    this.a11yModule = null;
     const options = this.host.getOptions();
     const cfg = options.accessibility;
     if (!cfg || cfg.enabled === false) return;
@@ -359,7 +375,7 @@ export class InteractionController {
     this.a11yModule = new A11yModule(cfg);
     this.a11yModule.apply(
       this.host.getRenderer().svg,
-      this.host.getSeriesInstances(),
+      () => this.host.getSeriesInstances(),
       options.title?.text ?? undefined
     );
   }
