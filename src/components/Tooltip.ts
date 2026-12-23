@@ -352,9 +352,9 @@ export class Tooltip {
     const category = this.getPointCategory(data.point);
     return {
       ...data.point,
-      ...overrides,
       key,
       category,
+      ...overrides,
       color: data.point.color || data.series.color || '#333',
       series: {
         name: data.series.name || '',
@@ -454,7 +454,7 @@ export class Tooltip {
 
     const formattedY = this.formatPointValue(data);
 
-    let formattedX: string | number = pointName;
+    let formattedX: string | number = key;
     const xDateFmt = seriesTooltip?.xDateFormat ?? this.config.xDateFormat
       ?? (this.isDatetime ? Tooltip.DEFAULT_DATE_FORMAT : undefined);
     if (xDateFmt && typeof data.point.x === 'number' && data.point.name === undefined) {

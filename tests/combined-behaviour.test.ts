@@ -151,3 +151,13 @@ describe('entry transitions', () => {
     expect(names).toContain('entry');
   });
 });
+
+describe('tooltip', () => {
+  it('heads a point of a datetime axis with its date', () => {
+    const { chart, el } = render({ xAxis: { type: 'datetime' }, series: [{ type: 'column', name: 'S', data: [[0, 1], [day, 2]] }] });
+    mouse(el.querySelectorAll('.katucharts-column')[1], 'mouseover');
+    const html = chart.tooltip.element.innerHTML;
+    expect(html).toContain('Friday, Jan 2, 1970');
+    expect(html).not.toContain(String(day));
+  });
+});
