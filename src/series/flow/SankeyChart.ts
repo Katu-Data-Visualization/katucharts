@@ -30,6 +30,22 @@ function parseSankeyFontSizePx(fontSize: string | undefined): number {
   return Number.isNaN(parsed) ? 12 : parsed;
 }
 
+/**
+ * Pixels per unit of value that let a column of nodes fill `room` pixels and no
+ * more. Nodes too small to see are drawn 1px tall, so their pixel is set aside
+ * before the rest of the room is shared out.
+ */
+function columnScale(values: number[], room: number): number {
+  let total = values.reduce((sum, v) => sum + v, 0);
+  if (total <= 0) return Infinity;
+  for (const value of [...values].sort((a, b) => a - b)) {
+    if (value * room >= total) return room / total;
+    room -= 1;
+    total -= value;
+  }
+  return 0;
+}
+
 export class SankeyChart extends BaseSeries {
   private getBaseFlowDuration(): number {
     return ENTRY_DURATION * 4;
@@ -916,16 +932,11 @@ export class SankeyChart extends BaseSeries {
       ? Math.min(nodePadding, Math.max(1, plotHeight / (maxNodesInColumn - 1)))
       : nodePadding;
 
-    const sums = orderedColumns
-      .map(([, colNodes]) => colNodes.reduce((sum: number, node: any) => sum + Math.max(0, node.value ?? 0), 0))
-      .filter(sum => sum > 0);
-    const ky = sums.length > 0
-      ? Math.min(...orderedColumns.map(([, colNodes]) => {
-          const total = colNodes.reduce((sum: number, node: any) => sum + Math.max(0, node.value ?? 0), 0);
-          if (total <= 0) return Infinity;
-          return Math.max(0.0001, (plotHeight - Math.max(0, colNodes.length - 1) * effectivePadding) / total);
-        }))
-      : 1;
+    const scales = orderedColumns.map(([, colNodes]) => columnScale(
+      colNodes.map((node: any) => Math.max(0, node.value ?? 0)),
+      plotHeight - (colNodes.length - 1) * effectivePadding
+    )).filter(Number.isFinite);
+    const ky = scales.length > 0 ? Math.min(...scales) : 1;
 
     const xStep = maxColumn > 0 ? (right - left - nodeWidth) / maxColumn : 0;
     for (const [column, colNodes] of orderedColumns) {
@@ -962,7 +973,7 @@ export class SankeyChart extends BaseSeries {
     }
 
     for (const link of graph.links) {
-      link.width = Math.max(0.0001, link.value * ky);
+      link.width = link.value * ky;
     }
     for (const node of graph.nodes) {
       node.sourceLinks?.sort((a: any, b: any) => (a.target.y0 ?? 0) - (b.target.y0 ?? 0));

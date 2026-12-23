@@ -165,3 +165,34 @@ describe('bio series', () => {
     expect(all(el, '.katucharts-venn-area')).toHaveLength(3);
   });
 });
+
+describe('sankey with explicit node columns', () => {
+  const draw = (links: any[], nodes: any[]) => {
+    const { chart, el } = render({ series: [{ type: 'sankey', data: links, nodes }] });
+    const rects = all(el, '.katucharts-sankey-node').map((r: any) => r.__data__);
+    return { rects, height: chart.series[0].context.plotArea.height, links: all(el, '.katucharts-sankey-link').map((l: any) => l.__data__) };
+  };
+  const at = (id: string, column: number) => ({ id, column });
+
+  it.each([1, 1e6, 1e12])('fits the plot whatever the size of the weights (x%d)', unit => {
+    const { rects, links, height } = draw(
+      [{ from: 'a', to: 'c', weight: 40 * unit }, { from: 'b', to: 'c', weight: 10 * unit }],
+      [at('a', 0), at('b', 0), at('c', 1)]);
+    expect(rects).toHaveLength(3);
+    for (const n of rects) {
+      expect(n.y0).toBeGreaterThanOrEqual(0);
+      expect(n.y1).toBeLessThanOrEqual(height + 0.01);
+    }
+    expect(links[0].width / links[1].width).toBeCloseTo(4);
+    expect(links[0].width).toBeGreaterThan(height / 2);
+  });
+
+  it('leaves room for nodes too small to see', () => {
+    const small = Array.from({ length: 12 }, (_, i) => `s${i}`);
+    const { rects, height } = draw(
+      [{ from: 'big', to: 'z', weight: 4e7 }, ...small.map(from => ({ from, to: 'z', weight: 1 }))],
+      [at('big', 0), ...small.map(id => at(id, 0)), at('z', 1)]);
+    expect(rects).toHaveLength(14);
+    expect(Math.max(...rects.map((n: any) => n.y1))).toBeLessThanOrEqual(height + 0.01);
+  });
+});
