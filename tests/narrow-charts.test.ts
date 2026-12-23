@@ -130,6 +130,32 @@ describe('names', () => {
     expect(label.textContent).toMatch(/^Avery.*…$/);
   });
 
+  it('of network nodes stay inside the plot', () => {
+    const data = ['Eurotiomycetes', 'Dothideomycetes', 'Leotiomycetes', 'Tremellomycetes'].map(n => ['Hub', `${n}_Clade_VII_A`]);
+    const el = phone({ chart: { type: 'networkgraph' }, series: [{ data }] });
+    const labels = all(el, '.katucharts-network-label');
+    expect(labels).toHaveLength(5);
+    for (const t of labels) {
+      const half = measureTextWidth(t.textContent!, parseFontSizePx(DEFAULT_CHART_TEXT_SIZE)) / 2;
+      expect(num(t, 'x') - half).toBeGreaterThanOrEqual(-0.01);
+      expect(num(t, 'x') + half).toBeLessThanOrEqual(PHONE);
+    }
+  });
+
+  it('of slices all fit in the legend, or are reached with its arrows', () => {
+    const pie = (slices: number) => phone({
+      chart: { type: 'pie' }, legend: { enabled: true, layout: 'vertical' },
+      series: [{ showInLegend: true, dataLabels: { enabled: false }, data: Array.from({ length: slices }, (_, i) => ({ name: `Slice ${i}`, y: 1 })) }],
+    });
+    const area = (el: HTMLElement) => Number(/,\s*([-\d.]+)/.exec(el.querySelector('.katucharts-legend')!.getAttribute('transform')!)![1]);
+    const few = pie(5);
+    expect(area(few)).toBeLessThan(330 - 5 * 16);
+    expect(few.querySelector('.katucharts-legend-nav-page')).toBeNull();
+    const many = pie(30);
+    expect(area(many)).toBeGreaterThan(330 / 2 - 20);
+    expect(many.querySelector('.katucharts-legend-nav-page')!.textContent).toMatch(/^1\/\d/);
+  });
+
   it('of volcano points stay inside the plot', () => {
     const el = phone({ chart: { type: 'volcano' }, series: [{ labelTopN: 2, data: [{ x: 6, y: 9, name: 'Agathobacter rectalis' }, { x: -6, y: 5, name: 'Segatella copri clade' }] }] });
     for (const t of all(el, '.katucharts-volcano-labels text')) {
@@ -140,7 +166,7 @@ describe('names', () => {
   });
 
   it('of middle Sankey columns stop at the nodes beside them', () => {
-    const data = [['A', 'Bacillota', 9], ['Bacillota', 'Gammaproteobacteriaceae', 9], ['Gammaproteobacteriaceae', 'Bacilli', 9], ['Bacilli', 'Enterobacterales', 9], ['Enterobacterales', 'Z', 9]];
+    const data = [['A', 'B', 9], ['B', 'Gammaproteobacteriaceae', 9], ['Gammaproteobacteriaceae', 'C', 9], ['C', 'D', 9], ['D', 'Z', 9]];
     /** The names are weighed against each other by their real boxes, which jsdom does not have. */
     const proto = SVGElement.prototype as any;
     const { getBBox } = proto;

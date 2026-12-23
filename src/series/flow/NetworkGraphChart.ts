@@ -382,7 +382,7 @@ export class NetworkGraphChart extends BaseSeries {
       .data(labelsVisible ? (isLarge ? this.labelsWithRoom(nodes, labelFontPx) : nodes) : [])
       .join('text')
       .attr('class', 'katucharts-network-label')
-      .attr('x', (d: any) => d.x)
+      .attr('x', (d: any) => this.labelX(d))
       .attr('y', (d: any) => d.y - 14)
       .attr('text-anchor', 'middle')
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
@@ -433,6 +433,13 @@ export class NetworkGraphChart extends BaseSeries {
     if (node.fy != null) node.fy = clamp(node.fy, minY, maxY);
   }
 
+  /** Centre of a node's label: over the node, but moved inwards where the edge of the plot would cut the text. */
+  private labelX(node: any): number {
+    const { width } = this.context.plotArea;
+    const half = (node.labelWidth ?? 0) / 2;
+    return half * 2 >= width ? width / 2 : clamp(node.x, half, width - half);
+  }
+
   /** Nodes whose label covers no earlier one; in a large graph the rest are read from the tooltip. */
   private labelsWithRoom(nodes: any[], fontPx: number): any[] {
     const cell = fontPx * 1.2;
@@ -440,7 +447,8 @@ export class NetworkGraphChart extends BaseSeries {
     return nodes.filter(n => {
       const row = Math.floor(n.y / cell);
       const keys: string[] = [];
-      for (let col = Math.floor((n.x - n.labelWidth / 2) / cell); col <= (n.x + n.labelWidth / 2) / cell; col++) {
+      const x = this.labelX(n);
+      for (let col = Math.floor((x - n.labelWidth / 2) / cell); col <= (x + n.labelWidth / 2) / cell; col++) {
         keys.push(`${col},${row}`);
       }
       if (keys.some(k => taken.has(k))) return false;
@@ -459,7 +467,7 @@ export class NetworkGraphChart extends BaseSeries {
       .attr('x2', (d: any) => d.target.x)
       .attr('y2', (d: any) => d.target.y);
     labels
-      .attr('x', (d: any) => d.x)
+      .attr('x', (d: any) => this.labelX(d))
       .attr('y', (d: any) => d.y - 14);
   }
 
