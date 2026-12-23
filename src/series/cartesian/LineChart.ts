@@ -174,6 +174,10 @@ export class LineChart extends BaseSeries {
     }
   }
 
+  get isRepeatable(): boolean {
+    return true;
+  }
+
   animateUpdate(duration: number): void {
     /**
      * Zones and negativeColor draw several segment paths rather than the single
@@ -195,6 +199,11 @@ export class LineChart extends BaseSeries {
     const color = this.getColor();
 
     if (this.pathSelection && !this.pathSelection.empty()) {
+      this.pathSelection
+        .attr('stroke', color)
+        .attr('stroke-width', this.config.lineWidth ?? 2)
+        .attr('stroke-linecap', this.config.linecap || 'round');
+      this.drawDashes(this.pathSelection, this.config.dashStyle);
       this.pathSelection
         .datum(filteredData)
         .transition().duration(duration)

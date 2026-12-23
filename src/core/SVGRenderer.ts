@@ -3,6 +3,7 @@
  */
 
 import { select, Selection } from 'd3-selection';
+import { setAttrs } from '../utils/attrs';
 
 /**
  * Thin chainable wrapper around a single SVG element, mirroring the subset of the
@@ -107,11 +108,8 @@ export class SVGRenderer {
   }
 
   updateClipPath(id: string, x: number, y: number, width: number, height: number): void {
-    this.defs.select(`#${id} rect`)
-      .attr('x', x)
-      .attr('y', y)
-      .attr('width', width)
-      .attr('height', height);
+    this.defs.select<SVGRectElement>(`#${id} rect`)
+      .each(function () { setAttrs(this, { x, y, width, height }); });
   }
 
   createLinearGradient(

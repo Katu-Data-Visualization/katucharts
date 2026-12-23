@@ -52,12 +52,12 @@ export class PCoAChart extends ScatterChart {
   }
 
   animateUpdate(duration: number): void {
-    this.group.select('.katucharts-pcoa-ellipse').remove();
     this.renderEllipse();
     super.animateUpdate(duration);
   }
 
   private renderEllipse(): void {
+    this.group.selectAll('.katucharts-pcoa-ellipse').remove();
     const ellipse = this.config.ellipse;
     if (!ellipse) return;
 

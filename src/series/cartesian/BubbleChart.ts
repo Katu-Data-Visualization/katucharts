@@ -5,7 +5,7 @@
  */
 
 import { scaleSqrt, scaleLinear } from 'd3-scale';
-import { select } from 'd3-selection';
+import { select, type EnterElement, type Selection } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
@@ -17,9 +17,13 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 import { arrayMin, arrayMax } from '../../utils/math';
+import { setAttr, setAttrs, setStyle } from '../../utils/attrs';
 
 export class BubbleChart extends BaseSeries {
   private sizeScale!: (v: number) => number;
+  /** The points drawn, which leave out those without a value or under the z threshold, and where they are. */
+  private drawnPoints: PointOptions[] = [];
+  private positions: { cx: number; cy: number }[] = [];
 
   constructor(config: InternalSeriesConfig) {
     config.clip = false;
@@ -27,89 +31,100 @@ export class BubbleChart extends BaseSeries {
   }
 
   render(): void {
-    const color = this.getColor();
-    const rawData = this.data.filter(d => d.y !== null && d.y !== undefined);
     const animate = this.context.animate;
+    const data = this.placePoints();
 
-    const data = this.filterByZThreshold(rawData);
-    this.buildSizeScale(data);
-
-    const positions = this.computePositions(data);
-
-    const bubbles = this.group.selectAll('.katucharts-bubble')
-      .data(data)
-      .join('circle')
-      .attr('class', 'katucharts-bubble')
-      .attr('cx', (_, i) => positions[i].cx)
-      .attr('cy', (_, i) => positions[i].cy)
-      .attr('fill', (d, i) => this.getBubbleFill(d, i, color))
-      .attr('fill-opacity', this.config.fillOpacity ?? 0.5)
-      .attr('stroke', (d: any, i: number) => this.config.lineColor || this.getBubbleFill(d, i, color))
-      .attr('stroke-width', this.config.lineWidth ?? 1)
-      .style('cursor', this.config.cursor || 'pointer');
+    const bubbles = this.bubbles().data(data)
+      .join(enter => this.addBubbles(enter), update => update, exit => this.retire(exit).remove());
+    bubbles.each((d, i, nodes) => {
+      this.styleBubble(nodes[i], d, i);
+      setAttrs(nodes[i], { ...this.positions[i], r: animate ? 0 : this.bubbleRadius(d), fill: this.getBubbleFill(d, i, this.getColor()) });
+    });
 
     if (animate) {
       const animOpts = typeof this.config.animation === 'object' ? this.config.animation : {};
       const entryDur = animOpts.duration ?? ENTRY_DURATION;
-      bubbles.attr('r', 0)
+      bubbles
         .transition().duration(entryDur).ease(EASE_ENTRY)
-        .delay((_: any, i: number) => staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
-        .attr('r', (d: PointOptions) => this.sizeScale(this.getZValue(d)));
-    } else {
-      bubbles.attr('r', (d: PointOptions) => this.sizeScale(this.getZValue(d)));
+        .delay((_, i) => staggerDelay(i, 0, ENTRY_STAGGER_PER_ITEM, data.length))
+        .attr('r', d => this.bubbleRadius(d));
     }
 
-    this.attachBubbleEvents(bubbles, data, positions, color);
-
-    this.renderDataLabels(
-      data,
-      (_, i) => positions[i].cx,
-      (_, i) => positions[i].cy
-    );
+    this.drawLabels();
 
     if (animate) {
       this.emitAfterAnimate(ENTRY_DURATION + staggerSpread(data.length, ENTRY_STAGGER_PER_ITEM));
     }
   }
 
+  get isRepeatable(): boolean {
+    return true;
+  }
+
+  /** Draws the bubbles where they belong, in the elements that are there already. */
+  redraw(): void {
+    this.group.selectAll('.katucharts-leaving').remove();
+    this.group.selectAll('.katucharts-bubble').interrupt();
+    this.render();
+  }
+
   animateUpdate(duration: number): void {
-    const color = this.getColor();
-    const rawData = this.data.filter(d => d.y !== null && d.y !== undefined);
-    const data = this.filterByZThreshold(rawData);
+    const bubbles = this.bubbles().data(this.placePoints());
 
-    this.buildSizeScale(data);
+    this.retire(bubbles.exit<PointOptions>())
+      .transition().duration(duration).attr('r', 0).remove();
 
-    const positions = this.computePositions(data);
+    /** New bubbles grow where they belong while the others move. */
+    const enter = this.addBubbles(bubbles.enter()).each((d, i, nodes) => {
+      setAttrs(nodes[i], { ...this.positions[i], r: 0, fill: this.getBubbleFill(d, i, this.getColor()) });
+    });
 
-    const bubbles = this.group.selectAll<SVGCircleElement, PointOptions>('.katucharts-bubble')
-      .data(data);
-
-    bubbles.exit().transition().duration(duration).attr('r', 0).remove();
-
-    const enter = bubbles.enter().append('circle')
-      .attr('class', 'katucharts-bubble')
-      .attr('r', 0)
-      .attr('fill', (d, i) => this.getBubbleFill(d, i, color))
-      .attr('fill-opacity', this.config.fillOpacity ?? 0.5)
-      .attr('stroke', (d: any, i: number) => this.config.lineColor || this.getBubbleFill(d, i, color))
-      .attr('stroke-width', this.config.lineWidth ?? 1)
-      .style('cursor', this.config.cursor || 'pointer');
-
-    const merged = enter.merge(bubbles);
-    this.attachBubbleEvents(merged, data, positions, color);
-    merged
+    enter.merge(bubbles)
+      .each((d, i, nodes) => this.styleBubble(nodes[i], d, i))
       .transition().duration(duration)
-      .attr('cx', (_, i) => positions[i]?.cx ?? 0)
-      .attr('cy', (_, i) => positions[i]?.cy ?? 0)
-      .attr('r', (d: PointOptions) => this.sizeScale(this.getZValue(d)))
-      .attr('fill', (d: PointOptions, i: number) => this.getBubbleFill(d, i, color));
+      .attr('cx', (_, i) => this.positions[i].cx)
+      .attr('cy', (_, i) => this.positions[i].cy)
+      .attr('r', d => this.bubbleRadius(d))
+      .attr('fill', (d, i) => this.getBubbleFill(d, i, this.getColor()));
 
+    this.drawLabels();
+  }
+
+  private placePoints(): PointOptions[] {
+    this.drawnPoints = this.filterByZThreshold(this.data.filter(d => d.y !== null && d.y !== undefined));
+    this.buildSizeScale(this.drawnPoints);
+    this.positions = this.computePositions(this.drawnPoints);
+    return this.drawnPoints;
+  }
+
+  private drawLabels(): void {
     this.group.selectAll('.katucharts-data-labels').remove();
     this.renderDataLabels(
-      data,
-      (_, i) => positions[i]?.cx ?? 0,
-      (_, i) => positions[i]?.cy ?? 0
+      this.drawnPoints,
+      (_, i) => this.positions[i].cx,
+      (_, i) => this.positions[i].cy
     );
+  }
+
+  private bubbles(): Selection<SVGCircleElement, PointOptions, SVGGElement, unknown> {
+    return this.group.selectAll<SVGCircleElement, PointOptions>('.katucharts-bubble');
+  }
+
+  private addBubbles(enter: Selection<EnterElement, PointOptions, any, any>): Selection<SVGCircleElement, PointOptions, any, any> {
+    const bubbles = enter.append('circle').attr('class', 'katucharts-bubble');
+    this.attachBubbleEvents(bubbles);
+    return bubbles;
+  }
+
+  private bubbleRadius(d: PointOptions): number {
+    return this.sizeScale(this.getZValue(d));
+  }
+
+  private styleBubble(el: SVGCircleElement, d: PointOptions, i: number): void {
+    setAttr(el, 'fill-opacity', this.config.fillOpacity ?? 0.5);
+    setAttr(el, 'stroke', this.config.lineColor || this.getBubbleFill(d, i, this.getColor()));
+    setAttr(el, 'stroke-width', this.config.lineWidth ?? 1);
+    setStyle(el, 'cursor', this.config.cursor || 'pointer');
   }
 
   private computePositions(data: PointOptions[]): { cx: number; cy: number }[] {
@@ -181,48 +196,41 @@ export class BubbleChart extends BaseSeries {
     return seriesColor;
   }
 
-  private attachBubbleEvents(
-    bubbles: any, data: PointOptions[],
-    positions: { cx: number; cy: number }[], color: string
-  ): void {
-    if (this.config.enableMouseTracking === false) return;
-
-    const hoverBrightness = this.config.states?.hover?.brightness ?? 0.1;
-
-    const baseFillOpacity = this.config.fillOpacity ?? 0.5;
-
+  /** Bubbles keep their element over updates, so the handlers read the options and data of the moment. */
+  private attachBubbleEvents(bubbles: Selection<SVGCircleElement, PointOptions, any, any>): void {
     bubbles
       .on('mouseover', (event: MouseEvent, d: PointOptions) => {
+        if (this.config.enableMouseTracking === false) return;
         const target = event.currentTarget as SVGCircleElement;
-        const baseR = this.sizeScale(this.getZValue(d));
         select(target).interrupt('hover')
           .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
-          .attr('r', baseR + 4)
-          .attr('fill-opacity', Math.min(baseFillOpacity + 0.3, 1));
+          .attr('r', this.bubbleRadius(d) + 4)
+          .attr('fill-opacity', Math.min((this.config.fillOpacity ?? 0.5) + 0.3, 1));
         target.style.filter = 'drop-shadow(0 2px 6px rgba(0,0,0,0.3))';
-        const i = data.indexOf(d);
+        const i = this.drawnPoints.indexOf(d);
         this.context.events.emit('point:mouseover', {
           point: d, index: i, series: this, event,
-          plotX: positions[i]?.cx ?? 0,
-          plotY: positions[i]?.cy ?? 0,
+          plotX: this.positions[i]?.cx ?? 0,
+          plotY: this.positions[i]?.cy ?? 0,
         });
         d.events?.mouseOver?.call(d, event);
         this.config.point?.events?.mouseOver?.call(d, event);
       })
       .on('mouseout', (event: MouseEvent, d: PointOptions) => {
+        if (this.config.enableMouseTracking === false) return;
         const target = event.currentTarget as SVGCircleElement;
         select(target).interrupt('hover')
           .transition('hover').duration(HOVER_DURATION).ease(EASE_HOVER)
-          .attr('r', this.sizeScale(this.getZValue(d)))
-          .attr('fill-opacity', baseFillOpacity);
+          .attr('r', this.bubbleRadius(d))
+          .attr('fill-opacity', this.config.fillOpacity ?? 0.5);
         target.style.filter = '';
-        const i = data.indexOf(d);
+        const i = this.drawnPoints.indexOf(d);
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
         d.events?.mouseOut?.call(d, event);
         this.config.point?.events?.mouseOut?.call(d, event);
       })
       .on('click', (event: MouseEvent, d: PointOptions) => {
-        const i = data.indexOf(d);
+        const i = this.drawnPoints.indexOf(d);
         if (this.firePointClick(d, i, event)) {
           this.handlePointSelect(select(event.currentTarget as Element), d, i, event);
         }

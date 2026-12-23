@@ -69,6 +69,8 @@ export interface AxisInstance {
   onTicksRendered?: (axisGroup: Selection<SVGGElement, unknown, null, undefined>) => void;
   /** Resolves `ticks` (and the domain rounding they imply) for the given plot area. */
   prepareTicks(plotArea: PlotArea): void;
+  /** Everything `render` draws from, to tell whether drawing again would change anything. */
+  drawInputs(): unknown[];
   /** Whether the axis line is vertical (left or right of the plot). */
   isVertical(): boolean;
   /** Vertical band of the plot this axis covers. */
@@ -387,6 +389,15 @@ class BaseAxis {
       space += between;
     }
     return Math.ceil(space) + 2;
+  }
+
+  drawInputs(): unknown[] {
+    if (this.hidden) return [true];
+    const { scale } = this as any;
+    return [
+      false, this.config, scale.domain().map(Number), scale.range().slice(), this.sideOffset, this.categoryLabelWidth,
+      this.ticks.map(tick => [Number(tick), this.tickLabel(tick)]),
+    ];
   }
 
   /** Category labels are ellipsised to the room they get, so they never need more than a share of the chart. */

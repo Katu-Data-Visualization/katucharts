@@ -19,6 +19,7 @@ import type { BaseSeries } from '../series/BaseSeries';
 import type { AxisInstance } from './Axis';
 import { NO_AXES_TYPES, ZERO_BASE_TYPES, isNonCartesianChart } from '../core/chartTypes';
 import { stackKey, accumulateSignedStackTotals } from '../core/StackComputer';
+import { deepEqual } from '../core/userOptions';
 import { arrayMin } from '../utils/math';
 
 /** Gap between an axis and the next one outward on the same side. */
@@ -40,6 +41,13 @@ export interface AxisHost {
 }
 
 export class AxisCoordinator {
+  /** What the axes on screen were drawn from. */
+  private drawn: unknown[] | null = null;
+  /** Tick labels waiting for the pointer to get their hover areas. */
+  private bareTicks: Selection<SVGGElement, any, any, any> | null = null;
+  /** Undoes the highlight of the tick label under the pointer. */
+  private leaveTick: (() => void) | null = null;
+
   constructor(private host: AxisHost) {}
 
   updateTooltipCategories(): void {
@@ -281,7 +289,26 @@ export class AxisCoordinator {
     return maxRadius / Math.max(plotSize - 2 * maxRadius, 1);
   }
 
+  /** Draws the axes again unless that would only repeat what is on screen. */
+  refreshAxes(): void {
+    if (!this.drawn || !deepEqual(this.drawn, this.drawInputs())) this.renderAxes();
+  }
+
+  /** Has the next draw include the axes, whether they changed or not. */
+  invalidate(): void {
+    this.drawn = null;
+  }
+
+  private drawInputs(): unknown[] {
+    const { plotArea } = this.host.getLayout();
+    return [{ ...plotArea }, ...[...this.host.getXAxes(), ...this.host.getYAxes()].map(axis => axis.drawInputs())];
+  }
+
   renderAxes(): void {
+    this.drawn = this.drawInputs();
+    this.bareTicks = null;
+    /** A label removed from under the pointer never gets its mouseout. */
+    this.leaveTick?.();
     const axisGroup = this.host.getAxisGroup();
     const layout = this.host.getLayout();
     axisGroup.selectAll('*').remove();
@@ -295,40 +322,39 @@ export class AxisCoordinator {
   }
 
   private setupAxisLabelHover(xAxisGroup: Selection<SVGGElement, unknown, null, undefined>): void {
-    const xAxis = this.host.getXAxes()[0];
-
     const tickGroups = xAxisGroup.selectAll<SVGGElement, any>('.tick');
-    const options = this.host.getOptions();
-    const seriesInstances = this.host.getSeriesInstances();
-    const yAxes = this.host.getYAxes();
-    const events = this.host.getEvents();
+    const svg = xAxisGroup.node()?.ownerSVGElement;
+    this.bareTicks = tickGroups;
+    /** Measuring the labels forces a layout, so it waits until the pointer can reach them. */
+    if (svg) select(svg).on('pointermove.ticks pointerdown.ticks mousemove.ticks', () => this.addTickAreas());
 
-    /** Read every box before inserting anything: alternating the two forces a layout per tick. */
-    const boxes: { text: SVGTextElement; bbox: DOMRect }[] = [];
-    tickGroups.each(function () {
-      const text = this.querySelector('text');
-      if (!text || text.style.display === 'none') return;
-      boxes.push({ text, bbox: text.getBBox() });
-    });
-    for (const { text, bbox } of boxes) {
-      select(text.parentNode as SVGGElement).insert('rect', 'text')
-        .attr('x', bbox.x - 4)
-        .attr('y', bbox.y - 2)
-        .attr('width', bbox.width + 8)
-        .attr('height', bbox.height + 4)
-        .attr('fill', 'transparent')
-        .attr('class', 'katucharts-tick-hitarea');
-    }
-
+    const { host } = this;
+    const events = host.getEvents();
+    /** Marks of the hovered label's series, with their own opacity. */
+    const dimmed = new Map<SVGElement, string | null>();
+    const leave = () => {
+      this.leaveTick = null;
+      dimmed.forEach((opacity, el) => {
+        select(el).interrupt('tickDim').attr('opacity', opacity).attr('filter', null);
+      });
+      dimmed.clear();
+      events.emit('point:mouseout', { point: {}, index: -1, series: null, event: null });
+    };
+    const enter = () => { this.leaveTick = leave; };
     tickGroups
       .style('cursor', 'pointer')
       .on('mouseover', function (_event: MouseEvent) {
+        const options = host.getOptions();
+        const seriesInstances = host.getSeriesInstances();
+        const yAxes = host.getYAxes();
+        const xAxis = host.getXAxes()[0];
         const tickValue = (this as any).__data__;
         const catIndex = typeof tickValue === 'string'
           ? (xAxis.config.categories?.indexOf(tickValue) ?? -1)
           : typeof tickValue === 'number' ? tickValue : -1;
 
         if (catIndex < 0) return;
+        enter();
 
         const inv = !!options.chart.inverted;
         const rawX = xAxis.getPixelForValue(tickValue);
@@ -369,28 +395,39 @@ export class AxisCoordinator {
           const elements = group.selectAll('.katucharts-column, .katucharts-bar, .katucharts-marker, .katucharts-bubble, .katucharts-scatter-point');
           elements.each(function(this: SVGElement, d: any) {
             const el = select(this);
+            if (!dimmed.has(this)) dimmed.set(this, this.getAttribute('opacity'));
             if ((d?.x ?? -1) === catIndex) {
               el.attr('filter', 'brightness(1.15)');
             } else {
-              el.transition().duration(100).attr('opacity', 0.3);
+              el.transition('tickDim').duration(100).attr('opacity', 0.3);
             }
           });
         }
       })
-      .on('mouseout', function () {
-        for (const series of seriesInstances) {
-          if (!series.visible) continue;
-          const group = (series as any).group;
-          if (!group) continue;
+      .on('mouseout', leave);
+  }
 
-          group.selectAll('.katucharts-column, .katucharts-bar, .katucharts-marker, .katucharts-bubble, .katucharts-scatter-point')
-            .interrupt()
-            .attr('opacity', null)
-            .attr('filter', null);
-        }
-
-        events.emit('point:mouseout', { point: {}, index: -1, series: null, event: null });
-      });
+  /** Makes the space around each tick label part of what the pointer can hover. */
+  private addTickAreas(): void {
+    const ticks = this.bareTicks;
+    if (!ticks) return;
+    this.bareTicks = null;
+    /** Read every box before inserting anything: alternating the two forces a layout per tick. */
+    const boxes: { text: SVGTextElement; bbox: DOMRect }[] = [];
+    ticks.each(function () {
+      const text = this.querySelector('text');
+      if (!text || text.style.display === 'none') return;
+      boxes.push({ text, bbox: text.getBBox() });
+    });
+    for (const { text, bbox } of boxes) {
+      select(text.parentNode as SVGGElement).insert('rect', 'text')
+        .attr('x', bbox.x - 4)
+        .attr('y', bbox.y - 2)
+        .attr('width', bbox.width + 8)
+        .attr('height', bbox.height + 4)
+        .attr('fill', 'transparent')
+        .attr('class', 'katucharts-tick-hitarea');
+    }
   }
 
   private hasSeriesForAxis(axis: AxisInstance, isX: boolean): boolean {

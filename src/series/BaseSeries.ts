@@ -11,6 +11,7 @@ import { EventBus } from '../core/EventBus';
 import { OptionsParser } from '../core/OptionsParser';
 import { templateFormat, stripHtmlTags } from '../utils/format';
 import { correctFloat } from '../utils/math';
+import { resolveDashArray } from '../utils/dash';
 import {
   ENTRY_DATALABEL_DELAY,
   ENTRY_STAGGER_PER_ITEM,
@@ -130,6 +131,8 @@ export abstract class BaseSeries {
   private _onVisibilityChange?: AnimatedRedrawFn;
   private _host?: SeriesHost;
   private _afterAnimateTimer?: ReturnType<typeof setTimeout>;
+  /** Counts the changes made to the points, which may stay in the same array. */
+  dataVersion = 0;
   /** Visibility chosen through `setVisible`, which outlives config rebuilds. */
   userVisible?: boolean;
 
@@ -313,6 +316,30 @@ export abstract class BaseSeries {
   animateUpdate(duration: number): void {
     this.group.selectAll('*').remove();
     this.render();
+  }
+
+  /**
+   * Takes marks out of the joins to come while they leave. The hover of one ends
+   * here, as an element that is removed gets no mouseout.
+   */
+  protected retire<E extends SVGElement, D>(exit: Selection<E, D, any, any>): Selection<E, D, any, any> {
+    exit.filter(function () { return !!this.style.filter; })
+      .each(function () { this.dispatchEvent(new MouseEvent('mouseout')); });
+    return exit.on('mouseover mouseout click', null).attr('class', 'katucharts-leaving').style('pointer-events', 'none');
+  }
+
+  /** Dashes of a line already on screen, unless its entry is still using them to draw it. */
+  protected drawDashes(path: Selection<SVGPathElement, any, any, any>, dashStyle?: string): void {
+    if (Number(path.attr('stroke-dashoffset')) > 0) return;
+    path.attr('stroke-dasharray', resolveDashArray(dashStyle));
+  }
+
+  /**
+   * Whether drawing again with the same points, options, scales and stack only
+   * repeats what is on screen, so the chart can leave the series as it is.
+   */
+  get isRepeatable(): boolean {
+    return false;
   }
 
   /**
@@ -515,6 +542,7 @@ export abstract class BaseSeries {
     this.config._processedData = sorted;
     this.config.data = sorted;
     (this.config as any)._dataChanged = true;
+    this.dataVersion++;
     this.processData();
   }
 

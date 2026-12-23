@@ -17,6 +17,11 @@ interface PictorialPath {
 }
 
 export class PictorialChart extends ColumnChart {
+  /** The silhouettes also depend on the axis options. */
+  get isRepeatable(): boolean {
+    return false;
+  }
+
   render(): void {
     this.group.selectAll('*').remove();
 
@@ -155,7 +160,7 @@ export class PictorialChart extends ColumnChart {
       }
     });
 
-    this.attachHoverEffects(segments, data);
+    this.attachHoverEffects(segments);
     this.renderPictorialLabels(data);
   }
 
@@ -299,7 +304,7 @@ export class PictorialChart extends ColumnChart {
         .attr('height', segH);
     });
 
-    this.attachHoverEffects(segments, data);
+    this.attachHoverEffects(segments);
     this.renderPictorialLabels(data);
   }
 

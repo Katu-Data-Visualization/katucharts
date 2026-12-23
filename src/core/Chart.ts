@@ -26,6 +26,7 @@ import type { ExportingOptions } from '../types/options';
 import { resolveContainer, getElementDimensions } from '../utils/dom';
 import { setMeasureFontFamily } from '../utils/chartText';
 import { debounce } from '../utils/throttle';
+import { setAttr } from '../utils/attrs';
 import { deepClone } from '../utils/deepMerge';
 import {
   adoptUserOptions, adoptUserSeries, mergeUserOptions, mergeSeriesOptions, dataShapeOf, deepEqual,
@@ -59,6 +60,41 @@ const PARSED_FROM_DATA_TYPES: ReadonlySet<string> = new Set(['forestplot', 'gant
 
 /** Series options applied once, when the group is created. */
 const GROUP_OPTIONS = ['opacity', 'zIndex', 'className', 'shadow', 'clip'] as const;
+
+/** What a series draws from, besides its points. */
+interface DrawInputs {
+  config: InternalSeriesConfig;
+  points: PointOptions[];
+  version: number;
+  axes: unknown[];
+  /** Compared one by one: scales, plot size, place among the other series. */
+  values: unknown[];
+  stack: (Map<number | string, number> | undefined)[];
+}
+
+/** Series options that only hold the points, which are compared on their own. */
+const POINT_KEYS: ReadonlySet<string> = new Set(['data', '_processedData', '_dataSource', '_dataShape', '_dataChanged']);
+
+function sameOptions(a: InternalSeriesConfig, b: InternalSeriesConfig): boolean {
+  if (a === b) return true;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every(k => POINT_KEYS.has(k) || deepEqual((a as any)[k], (b as any)[k]));
+}
+
+function sameTotals(a?: Map<number | string, number>, b?: Map<number | string, number>): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [key, value] of a) if (b.get(key) !== value) return false;
+  return true;
+}
+
+function sameInputs(a: DrawInputs, b: DrawInputs): boolean {
+  return a.version === b.version && a.axes.every((axis, i) => axis === b.axes[i])
+    && a.values.length === b.values.length && a.values.every((v, i) => deepEqual(v, b.values[i]))
+    && a.stack.every((totals, i) => sameTotals(totals, b.stack[i]))
+    && (a.points === b.points || (a.points.length === b.points.length && a.points.every((p, i) => p === b.points[i])))
+    && sameOptions(a.config, b.config);
+}
 
 const requestFrame = (fn: () => void): number =>
   typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : (setTimeout(fn, 16) as unknown as number);
@@ -119,6 +155,10 @@ export class Chart {
   /** Set until the next frame after a data redraw; further data changes wait for it. */
   private dataFrame: number | null = null;
   private firingDrawEvents = false;
+  /** What each series was last drawn from. */
+  private drawn = new WeakMap<BaseSeries, DrawInputs>();
+  /** When data was last drawn, and how many times in a row that was too soon for the previous move to show. */
+  private stream = { last: 0, rapid: 0 };
   private clipDisabled = false;
   private destroyed = false;
   private tooltipEvents: EventBus | null = null;
@@ -491,7 +531,8 @@ export class Chart {
   /** Moves what is drawn once and kept to the current plot area: the plot frame, its clip and the crosshair. */
   private placePlotFrame(): void {
     const { x, y, width, height } = this.layout.plotArea;
-    this.plotGroup.attr('transform', `translate(${x},${y})`);
+    /** Written only when it changes, as that makes the browser lay out the whole plot again. */
+    setAttr(this.plotGroup.node()!, 'transform', `translate(${x},${y})`);
     this.plotGroup.selectChildren('.katucharts-plot-background, .katucharts-plot-border')
       .attr('width', width).attr('height', height);
     this.plotGroup.selectChildren('.katucharts-crosshair-x').attr('y2', height);
@@ -574,7 +615,7 @@ export class Chart {
 
     this.baseClipApplied = !isNonCartesianChart(this.options.series) && !this.clipDisabled;
     if (this.baseClipApplied) {
-      this.seriesGroup.attr('clip-path', `url(#${this.clipPathId})`);
+      setAttr(this.seriesGroup.node()!, 'clip-path', `url(#${this.clipPathId})`);
     }
   }
 
@@ -1137,12 +1178,38 @@ export class Chart {
         stackSeriesIndex.set(stackKey, (stackSeriesIndex.get(stackKey) || 0) + 1);
       }
       series.setOnVisibilityChange((dur) => this.animatedRedraw(dur));
+      this.drawn.set(series, this.drawInputs(series, context));
 
       this.renderSharedDataLabels(series, cfg, xAxis, yAxis);
     }
 
     this.declutterColumnDataLabels();
     this.reorderSeriesByZIndex();
+  }
+
+  private drawInputs(series: BaseSeries, context: Partial<SeriesContext>): DrawInputs {
+    const { width, height } = this.layout.plotArea;
+    const scaleOf = (axis?: AxisInstance): unknown[] => {
+      const scale: any = axis?.scale;
+      const domain: any[] = scale?.domain?.() ?? [];
+      /** The domain of a category axis counts from 0 to its length. */
+      const ends = axis?.config.type === 'category' ? [domain.length] : domain.map(Number);
+      return [...ends, ...(scale?.range?.() ?? []), axis?.pointRange];
+    };
+    return {
+      config: series.config,
+      points: series.config._processedData,
+      version: series.dataVersion,
+      axes: [context.xAxis, context.yAxis],
+      values: [
+        width, height, scaleOf(context.xAxis), scaleOf(context.yAxis), context.inverted,
+        context.totalSeriesOfType, context.indexInType, context.stackGroupCount, context.stackGroupIndex,
+        context.colorIndex, context.colors, context.backgroundColor,
+        /** Markers without a symbol take one by their place among the series of their type. */
+        this.options.series.map(s => s._internalType).join(),
+      ],
+      stack: [context.stackOffsetsPos, context.stackOffsetsNeg, context.stackTotals],
+    };
   }
 
   /** Value labels of the cartesian types that don't draw their own. */
@@ -1247,6 +1314,8 @@ export class Chart {
     decorated.sort((a, b) => (a.z - b.z) || (a.i - b.i));
     /** Anything drawn after the series, such as the tick labels of a polar chart, stays above them. */
     const above = groups[groups.length - 1].nextSibling;
+    /** Moving a group makes the browser lay out all of it again. */
+    if (decorated.every((d, i) => d.g === groups[i])) return;
     for (const d of decorated) parent.insertBefore(d.g, above);
   }
 
@@ -1692,7 +1761,7 @@ export class Chart {
     this.syncAxes();
     this.updateAxesDomains();
     this.updateTooltipCategories();
-    this.renderAxes();
+    this.axes.refreshAxes();
     this.updateZoomClip();
     this.interactions.syncResetButton();
 
@@ -1715,6 +1784,16 @@ export class Chart {
       }
     }
     const stackTotalsAbs2 = this.buildAbsStackTotals(stackTotalsPos2, stackTotalsNeg2);
+
+    /**
+     * Data streaming in faster than the moves it starts would leave every shape
+     * near its old place, and starting a move for each takes longer than a
+     * frame. After a few such redraws everything goes straight to its place.
+     */
+    const now = Date.now();
+    this.stream.rapid = replay && now - this.stream.last < duration / 3 ? this.stream.rapid + 1 : 0;
+    this.stream.last = now;
+    if (this.stream.rapid > 1) duration = 0;
 
     for (let i = 0; i < this.seriesInstances.length; i++) {
       const series = this.seriesInstances[i];
@@ -1739,7 +1818,7 @@ export class Chart {
         idxOfType = slots[i].index;
       }
 
-      series.updateContext({
+      const next: Partial<SeriesContext> = {
         xAxis: this.xAxes[cfg._xAxisIndex] || this.xAxes[0],
         yAxis: this.yAxes[cfg._yAxisIndex] || this.yAxes[0],
         totalSeriesOfType: totalOfType,
@@ -1761,15 +1840,21 @@ export class Chart {
         backgroundColor: this.options.chart.backgroundColor,
         animate: duration > 0 && this.options.chart.animation !== false && cfg.animation !== false
           && (!replay || replay.has(series)),
-      });
-
-      if (duration > 0) series.animateUpdate(duration);
-      else series.redraw();
-      this.renderSharedDataLabels(series, cfg, this.xAxes[cfg._xAxisIndex] || this.xAxes[0], this.yAxes[cfg._yAxisIndex] || this.yAxes[0]);
-
+      };
+      series.updateContext(next);
       if (cfg.stacking) {
         accumulateSignedStackTotals(series.data, stackAccumPos.get(buildSK(cfg))!, stackAccumNeg.get(buildSK(cfg))!);
       }
+
+      const inputs = this.drawInputs(series, next);
+      const last = this.drawn.get(series);
+      /** Labels are written again: a formatter can read anything. */
+      if (last && series.isRepeatable && !cfg.dataLabels?.enabled && sameInputs(last, inputs)) continue;
+      this.drawn.set(series, inputs);
+
+      if (duration > 0) series.animateUpdate(duration);
+      else series.redraw();
+      this.renderSharedDataLabels(series, cfg, next.xAxis!, next.yAxis!);
     }
 
     this.declutterColumnDataLabels();
@@ -1955,6 +2040,7 @@ export class Chart {
     visit(this.originalUserOptions);
     visit(this.options);
     visit((this.legend as any)?.config);
+    this.axes.invalidate();
   }
 
   showLoading(text?: string): void {

@@ -35,6 +35,8 @@ export class AreaChart extends BaseSeries {
   private areaPath: Selection<SVGPathElement, any, any, any> | null = null;
   private linePath: Selection<SVGPathElement, any, any, any> | null = null;
   private negAreaPath: Selection<SVGPathElement, any, any, any> | null = null;
+  /** What the fill on screen was resolved from. */
+  private drawnFill = '';
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -89,9 +91,8 @@ export class AreaChart extends BaseSeries {
   private renderMainArea(data: PointOptions[], color: string, animate: boolean): void {
     const { areaGen, lineGen } = this.buildGenerators();
     const lineColor = this.config.lineColor || color;
-    const fillIsGradient = isGradientColor(this.config.fillColor);
-    const fillValue = resolveFillPaint(this.config.fillColor, this.group, color);
-    const targetFillOpacity = this.config.fillOpacity ?? (fillIsGradient ? 1 : 0.75);
+    const fillValue = this.resolveFill(color);
+    const targetFillOpacity = this.fillOpacity();
 
     this.areaPath = this.group.append('path')
       .datum(data)
@@ -121,6 +122,19 @@ export class AreaChart extends BaseSeries {
     } else {
       this.areaPath.attr('fill-opacity', targetFillOpacity);
     }
+  }
+
+  private fillKey(color: string): string {
+    return JSON.stringify([this.config.fillColor, this.config.fillOpacity, color]);
+  }
+
+  private resolveFill(color: string): string {
+    this.drawnFill = this.fillKey(color);
+    return resolveFillPaint(this.config.fillColor, this.group, color);
+  }
+
+  private fillOpacity(): number {
+    return this.config.fillOpacity ?? (isGradientColor(this.config.fillColor) ? 1 : 0.75);
   }
 
   private renderWithNegativeColor(data: PointOptions[], color: string, animate: boolean): void {
@@ -270,6 +284,10 @@ export class AreaChart extends BaseSeries {
     return { areaGen, lineGen };
   }
 
+  get isRepeatable(): boolean {
+    return true;
+  }
+
   animateUpdate(duration: number): void {
     /**
      * Zones and negative-fill split the series into several paths (and a
@@ -294,9 +312,18 @@ export class AreaChart extends BaseSeries {
     const color = this.getColor();
 
     if (this.areaPath && !this.areaPath.empty()) {
+      /** A gradient is a new element each time it is resolved. */
+      if (this.fillKey(color) !== this.drawnFill) {
+        this.areaPath.interrupt('entry').attr('fill', this.resolveFill(color)).attr('fill-opacity', this.fillOpacity());
+      }
       this.areaPath.datum(data).transition().duration(duration).attr('d', areaGen as any);
     }
     if (this.linePath && !this.linePath.empty()) {
+      this.linePath
+        .attr('stroke', this.config.lineColor || color)
+        .attr('stroke-width', this.config.lineWidth ?? 2)
+        .attr('stroke-linecap', this.config.linecap || 'round');
+      this.drawDashes(this.linePath, this.config.dashStyle);
       this.linePath.datum(data).transition().duration(duration).attr('d', lineGen as any);
     }
 
