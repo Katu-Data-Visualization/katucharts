@@ -26,6 +26,12 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 
+/** Whether an angle (clockwise from the top, any multiple of a turn) points to the right half. */
+function isRightSide(angle: number): boolean {
+  const turn = 2 * Math.PI;
+  return ((angle % turn) + turn) % turn < Math.PI;
+}
+
 export class PieChart extends BaseSeries {
   private selectedIndices: Set<number> = new Set();
 
@@ -35,7 +41,8 @@ export class PieChart extends BaseSeries {
   }
 
   /**
-   * Selection is tracked by slice index; a data replacement re-indexes the
+   * Selection is tracked by the slice's index among all slices, hidden ones
+   * included, so hiding a slice does not move it; a data replacement re-indexes the
    * slices, so drop the selection to avoid a stale index highlighting the wrong
    * (or a removed) slice after an update.
    */
@@ -175,7 +182,7 @@ export class PieChart extends BaseSeries {
       ? Math.max(Math.min(rawOuterDiameter, availableSpace), minSize)
       : Math.max(hasExplicitSize ? rawOuterDiameter : minDim, minSize);
     const outerRadius = outerDiameter / 2;
-    const innerRadius = this.resolvePercent(this.config.innerSize || 0, outerRadius * 2) / 2;
+    const innerRadius = this.resolvePercent(this.config.innerSize ?? (this.config._internalType === 'donut' ? '50%' : 0), outerRadius * 2) / 2;
     const depth = this.config.depth ?? 0;
 
     const fillColor = this.config.fillColor;
@@ -229,15 +236,16 @@ export class PieChart extends BaseSeries {
       .data(pieData)
       .join('path')
       .attr('class', 'katucharts-pie-slice')
+      .style('display', (d) => d.data.visible === false ? 'none' : null)
       .attr('fill', (d, i) => getSliceColor(d, i))
       .attr('stroke', this.config.borderColor || this.autoBorderColor())
       .attr('stroke-width', this.config.borderWidth ?? 1)
       .attr('opacity', this.config.opacity ?? 1)
       .style('cursor', this.config.cursor || 'pointer');
 
-    slices.each(function(d: any, i: number) {
+    slices.each(function(d: any) {
       const el = select(this);
-      if (d.data.sliced || self.selectedIndices.has(i)) {
+      if (d.data.sliced || self.selectedIndices.has(d.data._paletteIndex)) {
         el.attr('transform', computeSlicedTranslate(d));
       }
     });
@@ -263,7 +271,7 @@ export class PieChart extends BaseSeries {
         .on('mouseover', function(event: MouseEvent, d: any) {
           const target = select(this);
           const i = pieData.indexOf(d);
-          const isSelected = self.selectedIndices.has(i);
+          const isSelected = self.selectedIndices.has(d.data._paletteIndex);
 
           if (!isSelected) {
             target.transition('arc').duration(HOVER_DURATION).ease(EASE_HOVER).attr('d', arcHover(d)!);
@@ -287,7 +295,7 @@ export class PieChart extends BaseSeries {
         .on('mouseout', function(event: MouseEvent, d: any) {
           const target = select(this);
           const i = pieData.indexOf(d);
-          const isSelected = self.selectedIndices.has(i);
+          const isSelected = self.selectedIndices.has(d.data._paletteIndex);
 
           if (!isSelected) {
             target.transition('arc').duration(HOVER_DURATION).ease(EASE_HOVER).attr('d', arcGen(d)!);
@@ -307,14 +315,14 @@ export class PieChart extends BaseSeries {
           if (!self.firePointClick(d.data, dataIdx >= 0 ? dataIdx : i, event)) return;
 
           if (allowSelect) {
-            const wasSelected = self.selectedIndices.has(i);
+            const wasSelected = self.selectedIndices.has(d.data._paletteIndex);
             if (wasSelected) {
-              self.selectedIndices.delete(i);
+              self.selectedIndices.delete(d.data._paletteIndex);
               select(this).transition('slice').duration(HOVER_DURATION).ease(EASE_HOVER).attr('transform', '');
               d.data.events?.unselect?.call(d.data, event);
               self.config.point?.events?.unselect?.call(d.data, event);
             } else {
-              self.selectedIndices.add(i);
+              self.selectedIndices.add(d.data._paletteIndex);
               select(this).transition('slice').duration(HOVER_DURATION).ease(EASE_HOVER).attr('transform', computeSlicedTranslate(d));
               d.data.events?.select?.call(d.data, event);
               self.config.point?.events?.select?.call(d.data, event);
@@ -323,7 +331,7 @@ export class PieChart extends BaseSeries {
             if (selectColor || selectBorderColor || selectBorderWidth !== undefined) {
               slices.each(function(sd: any, si: number) {
                 const el = select(this);
-                if (self.selectedIndices.has(si)) {
+                if (self.selectedIndices.has(sd.data._paletteIndex)) {
                   if (selectColor) el.attr('fill', selectColor);
                   if (selectBorderColor) el.attr('stroke', selectBorderColor);
                   if (selectBorderWidth !== undefined) el.attr('stroke-width', selectBorderWidth);
@@ -391,7 +399,7 @@ export class PieChart extends BaseSeries {
         const { text } = resolveLabelText(dlCfg, d.data, this.config.name, sliceColor);
         const required = distance + measureLabel(text, metrics) + connectorPadding;
         const midAngle = (d.startAngle + d.endAngle) / 2;
-        if (midAngle < Math.PI) rightReq = Math.max(rightReq, required);
+        if (isRightSide(midAngle)) rightReq = Math.max(rightReq, required);
         else leftReq = Math.max(leftReq, required);
       }
     }
@@ -450,6 +458,7 @@ export class PieChart extends BaseSeries {
     const labels: LabelInfo[] = [];
 
     pieData.forEach((d: any, idx: number) => {
+      if (d.data.visible === false) return;
       const percentage = (d.data as any).percentage as number;
       const centroid = arcGen.centroid(d) as [number, number];
       const midAngle = (d.startAngle + d.endAngle) / 2;
@@ -459,7 +468,7 @@ export class PieChart extends BaseSeries {
       let ly = -labelR * Math.cos(midAngle);
 
       if (alignTo === 'plotEdges' || alignTo === 'connectors') {
-        const isRight = midAngle < Math.PI;
+        const isRight = isRightSide(midAngle);
         lx = isRight ? plotHalfWidth - 5 : -(plotHalfWidth - 5);
       }
 
@@ -484,8 +493,8 @@ export class PieChart extends BaseSeries {
         const anchorX = centerX + l.lx;
         l.availWidth = (l.lx >= 0 ? plotW - anchorX : anchorX) - 6;
       }
-      const rightLabels = labels.filter(l => l.midAngle < Math.PI);
-      const leftLabels = labels.filter(l => l.midAngle >= Math.PI);
+      const rightLabels = labels.filter(l => isRightSide(l.midAngle));
+      const leftLabels = labels.filter(l => !isRightSide(l.midAngle));
       this.distribute(rightLabels, plotHalfHeight, metrics);
       this.distribute(leftLabels, plotHalfHeight, metrics);
 
@@ -494,7 +503,7 @@ export class PieChart extends BaseSeries {
         if (!l.visible) continue;
         const clampedLy = Math.max(-labelR, Math.min(labelR, l.ly));
         const newLx = Math.sqrt(Math.max(0, labelR * labelR - clampedLy * clampedLy));
-        const isRight = l.midAngle < Math.PI;
+        const isRight = isRightSide(l.midAngle);
         l.lx = isRight ? Math.max(newLx, outerRadius * 0.3) : -Math.max(newLx, outerRadius * 0.3);
         /**
          * Record the horizontal space left between the label anchor (centre + lx)
@@ -530,7 +539,7 @@ export class PieChart extends BaseSeries {
     labels.forEach((info) => {
       if (!info.visible) return;
       const { lx, ly, text, midAngle, centroid, color: sliceColor, inlineColor } = info;
-      const isRight = midAngle < Math.PI;
+      const isRight = isRightSide(midAngle);
       const lineColor = connectorColor || sliceColor;
 
       if (connectorWidth > 0 && labelDistance >= 0) {
