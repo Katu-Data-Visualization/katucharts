@@ -334,13 +334,21 @@ Low-level registry for series type constructors.
 
 Methods available on the object returned by `KatuCharts.chart()`.
 
-### `chart.update(options, redraw?)`
+### `chart.update(options, redraw?, oneToOne?, animation?)`
 
-Updates configuration and optionally redraws. Pass `redraw: false` to batch multiple updates.
+Merges the options into the current ones and optionally redraws. Pass `redraw: false` to batch
+multiple updates. A plain axis object changes the first axis; an array changes axes by `id` or
+position. A `series` list says which series the chart has, so a shorter one removes the others: pass
+`oneToOne: false` to keep them, or `true` to also remove axes left out of the new options.
 
 ```js
 chart.update({ title: { text: 'New Title' } });
 ```
+
+### `chart.replaceCallbacks(replacements)`
+
+Swaps functions in the options for others without redrawing, from a `Map` of old to new. Meant for
+framework wrappers that receive equal options with new closures.
 
 ### `chart.destroy()`
 
@@ -944,16 +952,19 @@ KatuCharts.dataTable('container', { data });   // same as new DataTable('contain
 
 | Method | Description |
 |--------|-------------|
-| `setData(data)` | Replace all data |
+| `setData(data, columns?)` | Replace all data, and the columns when given |
 | `getData()` | Return current data array |
 | `getSelectedRows()` | Return selected row objects |
 | `selectRow(index)` | Select a row, or several when given an array of indices |
 | `deselectRow(index)` | Deselect a row, or several |
-| `selectAll()` / `deselectAll()` | Select all rows / clear the selection |
+| `selectRows(indices, triggerEvent?)` / `deselectRows(indices?, triggerEvent?)` | Same for several rows, optionally without firing `selectionChange` |
+| `selectAll()` / `deselectAll()` / `clearSelection()` | Select all rows / clear the selection |
 | `sort(column, direction?)` | Sort by column |
 | `setFilter(column, value)` / `clearFilter(column?)` | Set or remove a column filter |
+| `filter([{ column, value }, ...])` | Replace every active column filter |
 | `search(query)` | Global text search |
 | `exportCSV()` / `exportJSON()` | Download the data |
+| `exportData(format, filename?)` | Download as `'csv'`, `'json'` or `'html'`, or copy with `'clipboard'` |
 | `destroy()` | Remove and release resources |
 
 **ColumnDefinition**
@@ -966,6 +977,7 @@ KatuCharts.dataTable('container', { data });   // same as new DataTable('contain
 | `width` | `number \| string` | Column width |
 | `sortable` | `boolean` | |
 | `filterable` | `boolean` | |
+| `accessorFn` | `(row) => any` | Computes the cell value instead of reading `field` |
 | `formatter` | `(value, row) => string` | Custom cell text; `this` has `value`, `row`, `column` and `rowIndex` |
 | `visible` | `boolean` | |
 | `align` | `'left' \| 'center' \| 'right'` | |
@@ -990,6 +1002,9 @@ const table = new DataTable('container', {
   exporting: { enabled: true, formats: ['csv', 'json'], filename: 'export' }
 });
 ```
+
+`selection.mode: 'multiple'`, `pagination.pageSizeOptions` and `export` are accepted as other names
+for `'multi'`, `pageSizes` and `exporting`.
 
 ### React Wrapper
 
