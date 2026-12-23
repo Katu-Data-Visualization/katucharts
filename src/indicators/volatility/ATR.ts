@@ -12,6 +12,8 @@ export class ATRIndicator extends Indicator {
    */
   calculate(data: OHLCVPoint[], params: Record<string, number>): IndicatorResult {
     const period = params.period ?? 14;
+    if (data.length < period) return { values: data.map(d => ({ x: d.x, y: null })) };
+
     const values: PointOptions[] = new Array(data.length);
 
     values[0] = { x: data[0].x, y: null };

@@ -10,6 +10,7 @@ import type { AxisInstance } from '../axis/Axis';
 import { EventBus } from '../core/EventBus';
 import { OptionsParser } from '../core/OptionsParser';
 import { templateFormat, stripHtmlTags } from '../utils/format';
+import { correctFloat } from '../utils/math';
 import {
   ENTRY_DATALABEL_DELAY,
   ENTRY_STAGGER_PER_ITEM,
@@ -31,6 +32,9 @@ export interface SeriesContext {
   plotGroup?: Selection<SVGGElement, unknown, null, undefined>;
   totalSeriesOfType?: number;
   indexInType?: number;
+  /** Side-by-side slots at each x value for a stacked column, and the one its stack takes. */
+  stackGroupCount?: number;
+  stackGroupIndex?: number;
   animate?: boolean;
   /** Positive-side running stack offset, also aliased as the plain offset for all-positive consumers (area/radar). */
   stackOffsets?: Map<number | string, number>;
@@ -394,6 +398,15 @@ export abstract class BaseSeries {
     return this._cachedExtents;
   }
 
+  /**
+   * X distance one point occupies, for series drawn as bars: a linear or date
+   * axis keeps half of it free at each end so the outer bars stay inside the
+   * plot. 0 when a single point gives no distance; undefined for other series.
+   */
+  getPointRange(): number | undefined {
+    return undefined;
+  }
+
   getCategories(): string[] {
     return this.data
       .filter(p => p.name !== undefined)
@@ -737,7 +750,7 @@ export abstract class BaseSeries {
         percentage: (d as any)._percentage ?? (d as any).percentage,
       }));
     } else {
-      text = String(d.y);
+      text = String(typeof d.y === 'number' ? correctFloat(d.y) : d.y);
     }
 
     let htmlColor: string | undefined;
@@ -795,7 +808,7 @@ export abstract class BaseSeries {
     getX: (d: PointOptions, i: number) => number,
     getY: (d: PointOptions, i: number) => number,
     getPlacement?: (d: PointOptions, i: number, textWidth: number) => { x: number; anchor: 'start' | 'middle' | 'end' } | null,
-    defaultDy = -10
+    defaultDy: number | ((d: PointOptions, i: number) => number) = -10
   ): void {
     const dlConfig = this.config.dataLabels;
     if (!dlConfig?.enabled) return;
@@ -834,7 +847,7 @@ export abstract class BaseSeries {
       }
 
       const px = getX(d, i) + (merged.x ?? 0);
-      const py = getY(d, i) + (merged.y ?? defaultDy);
+      const py = getY(d, i) + (merged.y ?? (typeof defaultDy === 'function' ? defaultDy(d, i) : defaultDy));
 
       const style = merged.style || {};
       const fontPx = parseFontSizePx((style.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);

@@ -39,7 +39,7 @@ import {
   NO_CLIP_TYPES,
   isNonCartesianChart,
 } from './chartTypes';
-import { stackKey, accumulateStackTotals, accumulateSignedStackTotals, absStackTotal } from './StackComputer';
+import { stackKey, groupSlots, type GroupSlot, accumulateStackTotals, accumulateSignedStackTotals, absStackTotal } from './StackComputer';
 import { renderTitles as renderChartTitles } from '../components/TitleRenderer';
 import { createFixedAxisOverlay as buildFixedAxisOverlay } from './ScrollablePlotOverlay';
 import { ChartExporter } from '../export/ChartExporter';
@@ -939,12 +939,14 @@ export class Chart {
           .attr('class', 'katucharts-stack-labels-stack')
           .attr('data-stack-key', stackKey);
 
+        const slotOffset = (stack.series[0] as { getBarCenterOffset?: () => number }).getBarCenterOffset?.() ?? 0;
+
         for (const [xKey, total] of stack.totals.entries()) {
           if (!isFinite(total) || total === 0) continue;
           const text = this.formatStackLabel(total, stackCfg);
-          const isHorizontal = stack.type === 'bar';
+          const isHorizontal = stack.type === 'bar' || !!this.options.chart.inverted;
           const isNegative = total < 0;
-          const categoryCenter = stack.xAxis.getPixelForValue(xKey);
+          const categoryCenter = stack.xAxis.getPixelForValue(xKey) + slotOffset;
           const totalPixel = stack.yAxis.getPixelForValue(total);
           const defaultAlign = isHorizontal ? (isNegative ? 'end' : 'start') : 'middle';
           const defaultBaseline = isHorizontal ? 'central' : (isNegative ? 'hanging' : 'auto');
@@ -1023,17 +1025,23 @@ export class Chart {
     this.axes.renderAxes();
   }
 
+  /** Side-by-side slot of every series among the visible ones of its type. */
+  private computeGroupSlots(): GroupSlot[] {
+    return groupSlots(
+      this.options.series,
+      this.seriesInstances.map(s => s.visible),
+      this.options.series.map(cfg => {
+        const axis = this.options.yAxis[cfg._yAxisIndex];
+        return `${axis?.top ?? ''}/${axis?.height ?? ''}`;
+      })
+    );
+  }
+
   private renderSeriesInstances(): void {
     this.seriesGroup.selectAll('*').remove();
     this.seriesEvents.removeAllListeners();
 
-    const typeCount = new Map<string, number>();
-    const typeIndex = new Map<string, number>();
-    for (const cfg of this.options.series) {
-      const t = cfg._internalType;
-      typeCount.set(t, (typeCount.get(t) || 0) + 1);
-      typeIndex.set(t, 0);
-    }
+    const slots = this.computeGroupSlots();
 
     const chartAnimate = this.options.chart.animation !== false;
 
@@ -1085,10 +1093,6 @@ export class Chart {
       const xAxis = this.xAxes[cfg._xAxisIndex] || this.xAxes[0];
       const yAxis = this.yAxes[cfg._yAxisIndex] || this.yAxes[0];
 
-      const t = cfg._internalType;
-      const idxInType = typeIndex.get(t) || 0;
-      typeIndex.set(t, idxInType + 1);
-
       let stackOffsetsPos: Map<number | string, number> | undefined;
       let stackOffsetsNeg: Map<number | string, number> | undefined;
       if (cfg.stacking) {
@@ -1106,8 +1110,10 @@ export class Chart {
         events: this.seriesEvents,
         chartGroup: this.seriesGroup as any,
         plotGroup: this.plotGroup as any,
-        totalSeriesOfType: cfg.stacking ? (stackSeriesCount.get(buildStackKey(cfg)) || 1) : (typeCount.get(t) || 1),
-        indexInType: cfg.stacking ? (stackSeriesIndex.get(buildStackKey(cfg)) || 0) : idxInType,
+        totalSeriesOfType: cfg.stacking ? (stackSeriesCount.get(buildStackKey(cfg)) || 1) : slots[i].count,
+        indexInType: cfg.stacking ? (stackSeriesIndex.get(buildStackKey(cfg)) || 0) : slots[i].index,
+        stackGroupCount: slots[i].count,
+        stackGroupIndex: slots[i].index,
         animate: chartAnimate && !this.suppressSeriesAnimation && cfg.animation !== false,
         stackOffsets: stackOffsetsPos,
         stackOffsetsPos,
@@ -1126,7 +1132,7 @@ export class Chart {
       series.init(context);
       series.render();
 
-      if (cfg.stacking) {
+      if (cfg.stacking && series.visible) {
         const stackKey = buildStackKey(cfg);
         stackSeriesIndex.set(stackKey, (stackSeriesIndex.get(stackKey) || 0) + 1);
       }
@@ -1393,7 +1399,11 @@ export class Chart {
   private configFollowsData(): boolean {
     return [...this.options.xAxis, ...this.options.yAxis].some(a => (a.categories?.length ?? 0) > 0)
       || this.options.series.some(s => PARSED_FROM_DATA_TYPES.has(s._internalType))
-      || (this.originalUserOptions.series as UserSeries[]).some(s => isIndicatorType(s.type));
+      || this.hasIndicators();
+  }
+
+  private hasIndicators(): boolean {
+    return (this.originalUserOptions.series as UserSeries[]).some(s => isIndicatorType(s.type));
   }
 
   private syncConfigToData(): boolean {
@@ -1615,6 +1625,8 @@ export class Chart {
     this.pendingData.duration = Math.max(this.pendingData.duration, duration);
     if (replay) this.pendingData.replay.add(series);
     if (this.dataFrame === null || this.firingDrawEvents) this.drawPendingData();
+    /** Drawing waits for the next frame, but indicators can be read right after the points they follow. */
+    else if (this.hasIndicators()) this.syncConfigToData();
   }
 
   private drawPendingData(): void {
@@ -1661,8 +1673,7 @@ export class Chart {
     this.updateZoomClip();
     this.interactions.syncResetButton();
 
-    const typeCount = new Map<string, number>();
-    const typeIndex = new Map<string, number>();
+    const slots = this.computeGroupSlots();
     const stackCount = new Map<string, number>();
     const stackIdx = new Map<string, number>();
     const stackAccumPos = new Map<string, Map<number | string, number>>();
@@ -1672,8 +1683,6 @@ export class Chart {
     const stackTotalsNeg2 = new Map<string, Map<number | string, number>>();
     for (const s of this.seriesInstances) {
       if (!s.visible) continue;
-      const t = s.config._internalType;
-      typeCount.set(t, (typeCount.get(t) || 0) + 1);
       if (s.config.stacking) {
         const sk = buildSK(s.config);
         stackCount.set(sk, (stackCount.get(sk) || 0) + 1);
@@ -1689,10 +1698,6 @@ export class Chart {
       if (!series.visible) continue;
 
       const cfg = this.options.series[i];
-      const t = cfg._internalType;
-      const idxInType = typeIndex.get(t) || 0;
-      typeIndex.set(t, idxInType + 1);
-
       let totalOfType: number;
       let idxOfType: number;
       let stackOffsetsPos: Map<number | string, number> | undefined;
@@ -1707,8 +1712,8 @@ export class Chart {
         stackOffsetsNeg = new Map(stackAccumNeg.get(sk)!);
         stackTotals = stackTotalsAbs2.get(sk);
       } else {
-        totalOfType = typeCount.get(t) || 1;
-        idxOfType = idxInType;
+        totalOfType = slots[i].count;
+        idxOfType = slots[i].index;
       }
 
       series.updateContext({
@@ -1716,6 +1721,9 @@ export class Chart {
         yAxis: this.yAxes[cfg._yAxisIndex] || this.yAxes[0],
         totalSeriesOfType: totalOfType,
         indexInType: idxOfType,
+        stackGroupCount: slots[i].count,
+        stackGroupIndex: slots[i].index,
+        inverted: !!this.options.chart.inverted,
         stackOffsets: stackOffsetsPos,
         stackOffsetsPos,
         stackOffsetsNeg,

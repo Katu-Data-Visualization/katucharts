@@ -27,19 +27,14 @@ export class BubbleChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, yAxis, plotArea } = this.context;
     const color = this.getColor();
     const rawData = this.data.filter(d => d.y !== null && d.y !== undefined);
     const animate = this.context.animate;
-    const jitter = this.config.jitter;
 
     const data = this.filterByZThreshold(rawData);
     this.buildSizeScale(data);
 
-    const positions = data.map(d => ({
-      cx: this.applyJitter(xAxis.getPixelForValue(d.x ?? 0), plotArea.width, jitter?.x),
-      cy: this.applyJitter(yAxis.getPixelForValue(d.y ?? 0), plotArea.height, jitter?.y),
-    }));
+    const positions = this.computePositions(data);
 
     const bubbles = this.group.selectAll('.katucharts-bubble')
       .data(data)
@@ -78,18 +73,13 @@ export class BubbleChart extends BaseSeries {
   }
 
   animateUpdate(duration: number): void {
-    const { xAxis, yAxis, plotArea } = this.context;
     const color = this.getColor();
     const rawData = this.data.filter(d => d.y !== null && d.y !== undefined);
     const data = this.filterByZThreshold(rawData);
-    const jitter = this.config.jitter;
 
     this.buildSizeScale(data);
 
-    const positions = data.map(d => ({
-      cx: this.applyJitter(xAxis.getPixelForValue(d.x ?? 0), plotArea.width, jitter?.x),
-      cy: this.applyJitter(yAxis.getPixelForValue(d.y ?? 0), plotArea.height, jitter?.y),
-    }));
+    const positions = this.computePositions(data);
 
     const bubbles = this.group.selectAll<SVGCircleElement, PointOptions>('.katucharts-bubble')
       .data(data);
@@ -102,9 +92,12 @@ export class BubbleChart extends BaseSeries {
       .attr('fill', (d, i) => this.getBubbleFill(d, i, color))
       .attr('fill-opacity', this.config.fillOpacity ?? 0.5)
       .attr('stroke', (d: any, i: number) => this.config.lineColor || this.getBubbleFill(d, i, color))
-      .attr('stroke-width', this.config.lineWidth ?? 1);
+      .attr('stroke-width', this.config.lineWidth ?? 1)
+      .style('cursor', this.config.cursor || 'pointer');
 
-    enter.merge(bubbles)
+    const merged = enter.merge(bubbles);
+    this.attachBubbleEvents(merged, data, positions, color);
+    merged
       .transition().duration(duration)
       .attr('cx', (_, i) => positions[i]?.cx ?? 0)
       .attr('cy', (_, i) => positions[i]?.cy ?? 0)
@@ -117,6 +110,16 @@ export class BubbleChart extends BaseSeries {
       (_, i) => positions[i]?.cx ?? 0,
       (_, i) => positions[i]?.cy ?? 0
     );
+  }
+
+  private computePositions(data: PointOptions[]): { cx: number; cy: number }[] {
+    const { xAxis, yAxis, plotArea, inverted } = this.context;
+    const jitter = this.config.jitter;
+    return data.map(d => {
+      const along = this.applyJitter(xAxis.getPixelForValue(d.x ?? 0), inverted ? plotArea.height : plotArea.width, jitter?.x);
+      const across = this.applyJitter(yAxis.getPixelForValue(d.y ?? 0), inverted ? plotArea.width : plotArea.height, jitter?.y);
+      return inverted ? { cx: across, cy: along } : { cx: along, cy: across };
+    });
   }
 
   private filterByZThreshold(data: PointOptions[]): PointOptions[] {

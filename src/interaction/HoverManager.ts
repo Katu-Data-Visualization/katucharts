@@ -29,6 +29,10 @@ export interface HoverManagerConfig {
   lineWidthPlus: number;
   baseLineWidth: number;
   getColor: (d: PointOptions) => string;
+  /** Axis value a point is drawn at, when it differs from its y (stacked series). */
+  getY?: (d: PointOptions) => number;
+  /** Default action of a click the handlers did not cancel. */
+  onClick?: (d: PointOptions, index: number, marker: Selection<SVGCircleElement, unknown, null, undefined>, event: MouseEvent) => void;
 }
 
 const registry = new WeakMap<SVGSVGElement, HoverManager[]>();
@@ -193,6 +197,10 @@ export class HoverManager {
     return !!this.hoverGroup.node()?.isConnected;
   }
 
+  private valueAtPoint(d: PointOptions): number {
+    return this.config.getY ? this.config.getY(d) : (d.y ?? 0);
+  }
+
   /** Hidden series take no hover or clicks. */
   isActive(): boolean {
     return this.config.series.visible !== false && this.isAttached();
@@ -224,7 +232,7 @@ export class HoverManager {
     const checkRange = 2;
     for (let i = Math.max(0, lo - checkRange); i <= Math.min(arr.length - 1, lo + checkRange); i++) {
       const px = arr[i];
-      const py = yAxis.getPixelForValue(this.validData[i].y ?? 0);
+      const py = yAxis.getPixelForValue(this.valueAtPoint(this.validData[i]));
       const d = Math.sqrt((px - mx) ** 2 + (py - my) ** 2);
       if (d < bestDist) {
         bestDist = d;
@@ -240,7 +248,8 @@ export class HoverManager {
     if (this.currentIdx < 0) return;
     const { series } = this.config;
     const d = this.validData[this.currentIdx];
-    series.firePointClick(d, this.dataIndex(this.currentIdx), event);
+    const index = this.dataIndex(this.currentIdx);
+    if (series.firePointClick(d, index, event)) this.config.onClick?.(d, index, this.hoverMarker, event);
   }
 
   showHover(idx: number, event: MouseEvent): void {
@@ -249,7 +258,7 @@ export class HoverManager {
     const { series, events, yAxis, haloSize, haloOpacity, hoverRadius, hoverLineWidth, pathSelection, lineWidthPlus, baseLineWidth, getColor } = this.config;
     const d = this.validData[idx];
     const alongX = this.xPositions[idx];
-    const alongY = yAxis.getPixelForValue(d.y ?? 0);
+    const alongY = yAxis.getPixelForValue(this.valueAtPoint(d));
     const cx = this.inverted ? alongY : alongX;
     const cy = this.inverted ? alongX : alongY;
     const color = getColor(d);
@@ -310,27 +319,5 @@ export class HoverManager {
     }
 
     this.currentIdx = -1;
-  }
-
-  private findNearest(targetX: number): number {
-    const arr = this.xPositions;
-    if (arr.length === 0) return -1;
-
-    let lo = 0;
-    let hi = arr.length - 1;
-
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (arr[mid] < targetX) lo = mid + 1;
-      else hi = mid;
-    }
-
-    if (lo > 0 && Math.abs(arr[lo - 1] - targetX) < Math.abs(arr[lo] - targetX)) {
-      lo = lo - 1;
-    }
-
-    if (Math.abs(arr[lo] - targetX) > 30) return -1;
-
-    return lo;
   }
 }

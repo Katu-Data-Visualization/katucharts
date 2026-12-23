@@ -8,7 +8,7 @@
  */
 
 import type { SVGRenderer } from '../core/SVGRenderer';
-import type { InternalConfig, KatuChartsOptions, ExportingOptions } from '../types/options';
+import type { InternalConfig, ExportingOptions } from '../types/options';
 import type { BaseSeries } from '../series/BaseSeries';
 import { ExportModule } from './Export';
 
@@ -299,23 +299,5 @@ export class ChartExporter {
     const svg = this.getInlinedSVG();
     ExportModule.print(svg, this.host.getOptions().exporting.printMaxWidth);
     this.host.fireEvent('afterPrint');
-  }
-
-  optionsToExternal(): KatuChartsOptions {
-    const o = this.host.getOptions();
-    return {
-      chart: o.chart,
-      title: o.title,
-      subtitle: o.subtitle,
-      xAxis: o.xAxis,
-      yAxis: o.yAxis,
-      colorAxis: o.colorAxis,
-      series: o.series,
-      tooltip: o.tooltip,
-      legend: o.legend,
-      plotOptions: o.plotOptions,
-      credits: o.credits,
-      colors: o.colors,
-    };
   }
 }

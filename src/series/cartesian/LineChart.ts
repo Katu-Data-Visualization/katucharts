@@ -11,6 +11,8 @@ import { BaseSeries, resolveDashArray, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, MarkerOptions } from '../../types/options';
 import { lttbDecimate } from '../../utils/decimation';
 import { HoverManager } from '../../interaction/HoverManager';
+import { stackedValues } from './stacking';
+import { clipToBand, zoneBands } from './zones';
 import {
   ENTRY_DURATION,
   ENTRY_DATALABEL_DELAY,
@@ -34,19 +36,24 @@ export class LineChart extends BaseSeries {
     super(config);
   }
 
+  /** Axis value a point is drawn at: its y, on top of the series below when stacked. */
+  protected plotValue = (d: PointOptions): number => this.config.stacking
+    ? stackedValues(this.context, this.config).top(d)
+    : (d.y ?? 0);
+
   /**
    * Plot-x for a point, swapping to the y-axis on inverted charts and falling
    * back to the point index (not 0) so category axes with implicit x stay
    * aligned with the line and markers.
    */
   protected plotX = (d: PointOptions, i: number): number => this.context.inverted
-    ? this.context.yAxis.getPixelForValue(d.y ?? 0)
+    ? this.context.yAxis.getPixelForValue(this.plotValue(d))
     : this.context.xAxis.getPixelForValue(d.x ?? i);
 
   /** Plot-y for a point, mirrored for inverted charts. */
   protected plotY = (d: PointOptions, i: number): number => this.context.inverted
     ? this.context.xAxis.getPixelForValue(d.x ?? i)
-    : this.context.yAxis.getPixelForValue(d.y ?? 0);
+    : this.context.yAxis.getPixelForValue(this.plotValue(d));
 
   render(): void {
     const color = this.getColor();
@@ -150,72 +157,20 @@ export class LineChart extends BaseSeries {
     this.pathSelection?.remove();
     this.pathSelection = null;
 
-    const sortedZones = [...zones].sort((a, b) => (a.value ?? Infinity) - (b.value ?? Infinity));
-    const getVal = (d: PointOptions) => zoneAxis === 'x' ? (d.x ?? 0) : (d.y ?? 0);
-    const validData = data.filter(d => d.y !== null && d.y !== undefined);
+    const path = this.buildLineGenerator()(data);
 
-    const buckets: PointOptions[][] = sortedZones.map(() => []);
-    const remainingBucket: PointOptions[] = [];
-
-    for (const d of validData) {
-      const val = getVal(d);
-      let placed = false;
-      for (let z = 0; z < sortedZones.length; z++) {
-        if (val < (sortedZones[z].value ?? Infinity)) {
-          buckets[z].push(d);
-          placed = true;
-          break;
-        }
-      }
-      if (!placed) remainingBucket.push(d);
-    }
-
-    for (let z = 0; z < sortedZones.length; z++) {
-      if (buckets[z].length === 0) continue;
-      if (z > 0 && buckets[z - 1].length > 0) {
-        buckets[z].unshift(buckets[z - 1][buckets[z - 1].length - 1]);
-      }
-      if (z < sortedZones.length - 1 && buckets[z + 1]?.length > 0) {
-        buckets[z].push(buckets[z + 1][0]);
-      } else if (remainingBucket.length > 0) {
-        buckets[z].push(remainingBucket[0]);
-      }
-    }
-
-    for (let z = 0; z < sortedZones.length; z++) {
-      const zonePoints = buckets[z];
-      if (zonePoints.length < 2) continue;
-
-      const zone = sortedZones[z];
-      const lineGen = this.buildLineGenerator();
+    for (const band of zoneBands(zones)) {
+      const { zone } = band;
       this.group.append('path')
-        .datum(zonePoints)
-        .attr('d', lineGen as any)
+        .datum(data)
+        .attr('d', path)
         .attr('fill', 'none')
-        .attr('stroke', zone.color || baseColor)
+        .attr('stroke', zone?.color || baseColor)
         .attr('stroke-width', lineWidth)
         .attr('stroke-linecap', linecap)
-        .attr('stroke-dasharray', resolveDashArray(zone.dashStyle || this.config.dashStyle))
+        .attr('stroke-dasharray', resolveDashArray(zone?.dashStyle || this.config.dashStyle))
+        .attr('clip-path', clipToBand(this.group, this.context, zoneAxis, band, zoneAxis === 'y' ? lineWidth : 0))
         .attr('class', 'katucharts-line katucharts-zone');
-    }
-
-    if (remainingBucket.length > 0) {
-      const lastBucket = buckets[buckets.length - 1];
-      if (lastBucket?.length > 0) {
-        remainingBucket.unshift(lastBucket[lastBucket.length - 1]);
-      }
-      if (remainingBucket.length > 1) {
-        const lineGen = this.buildLineGenerator();
-        this.group.append('path')
-          .datum(remainingBucket)
-          .attr('d', lineGen as any)
-          .attr('fill', 'none')
-          .attr('stroke', baseColor)
-          .attr('stroke-width', lineWidth)
-          .attr('stroke-linecap', linecap)
-          .attr('stroke-dasharray', resolveDashArray(this.config.dashStyle))
-          .attr('class', 'katucharts-line katucharts-zone');
-      }
     }
   }
 
@@ -269,10 +224,11 @@ export class LineChart extends BaseSeries {
 
     const xVal = (d: any, i: number) => (typeof d === 'number' ? i : (d?.x ?? i));
     const yVal = (d: any) => (typeof d === 'number' ? d : d?.y);
+    const yPixel = (d: any) => yAxis.getPixelForValue(typeof d === 'number' ? d : this.plotValue(d));
 
     const gen = line<PointOptions>()
-      .x((d, i) => inverted ? yAxis.getPixelForValue(yVal(d) ?? 0) : xAxis.getPixelForValue(xVal(d, i)))
-      .y((d, i) => inverted ? xAxis.getPixelForValue(xVal(d, i)) : yAxis.getPixelForValue(yVal(d) ?? 0))
+      .x((d, i) => inverted ? yPixel(d) : xAxis.getPixelForValue(xVal(d, i)))
+      .y((d, i) => inverted ? xAxis.getPixelForValue(xVal(d, i)) : yPixel(d))
       .curve(this.getCurve());
 
     if (!connectNulls) {
@@ -354,7 +310,7 @@ export class LineChart extends BaseSeries {
 
       if (animate) {
         circles.attr('r', 0)
-          .transition()
+          .transition('entry')
           .delay((_, i) => staggerDelay(i, ENTRY_DATALABEL_DELAY, ENTRY_STAGGER_PER_ITEM, validData.length))
           .duration(ENTRY_DURATION).ease(EASE_ENTRY)
           .attr('r', (d) => d.marker?.radius ?? radius);
@@ -380,7 +336,7 @@ export class LineChart extends BaseSeries {
       if (animate) {
         const zeroGen = d3Symbol().type(symbolType).size(0);
         paths.attr('d', zeroGen as any)
-          .transition()
+          .transition('entry')
           .delay((_, i) => staggerDelay(i, ENTRY_DATALABEL_DELAY, ENTRY_STAGGER_PER_ITEM, validData.length))
           .duration(ENTRY_DURATION).ease(EASE_ENTRY)
           .attr('d', (d) => {
@@ -435,6 +391,7 @@ export class LineChart extends BaseSeries {
       pathSelection: this.pathSelection,
       lineWidthPlus,
       baseLineWidth: this.config.lineWidth ?? 2,
+      getY: this.plotValue,
       getColor: (d) => d.color || color,
     });
   }

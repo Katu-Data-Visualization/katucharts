@@ -3,6 +3,7 @@ import { EventBus } from '../core/EventBus';
 import { templateFormat, dateFormat, sanitizeColor } from '../utils/format';
 import { createDiv, removeElement } from '../utils/dom';
 import { throttle } from '../utils/throttle';
+import { correctFloat } from '../utils/math';
 
 export interface TooltipPointData {
   point: PointOptions;
@@ -323,7 +324,7 @@ export class Tooltip {
     if (this.config.valueDecimals !== undefined) {
       str = val.toFixed(this.config.valueDecimals);
     } else {
-      str = String(val);
+      str = String(typeof val === 'number' ? correctFloat(val) : val);
     }
     const prefix = this.config.valuePrefix || '';
     const suffix = this.config.valueSuffix || '';
@@ -504,7 +505,7 @@ export class Tooltip {
     if (decimals !== undefined) {
       str = val.toFixed(decimals);
     } else {
-      str = String(val);
+      str = String(typeof val === 'number' ? correctFloat(val) : val);
     }
     return `${prefix || ''}${str}${suffix || ''}`;
   }

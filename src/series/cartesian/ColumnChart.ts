@@ -9,7 +9,9 @@ import 'd3-transition';
 import { interpolate } from 'd3-interpolate';
 import { BaseSeries, brightenColor, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
-import { CategoryAxis } from '../../axis/Axis';
+import { correctFloat } from '../../utils/math';
+import { closestPointRange, pointSlotWidth } from './pointGeometry';
+import { stackedValues } from './stacking';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -18,6 +20,9 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+
+/** Distance from a bar's end to the centre of its value label. */
+const LABEL_GAP = 10;
 
 interface RectParams { x: number; y: number; w: number; h: number; }
 
@@ -66,7 +71,10 @@ function roundedRectPathH(
 }
 
 export class ColumnChart extends BaseSeries {
-  protected isHorizontal = false;
+  /** Bars grow sideways when the axes are swapped. */
+  protected get isHorizontal(): boolean {
+    return !!this.context?.inverted;
+  }
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -87,47 +95,9 @@ export class ColumnChart extends BaseSeries {
 
     const { barWidth, barOffset, baseline } = this.computeBarGeometry();
     const stacking = this.config.stacking;
-    const stackOffsetsPos = this.context.stackOffsetsPos;
-    const stackOffsetsNeg = this.context.stackOffsetsNeg;
-    const offsetFor = (d: PointOptions): number =>
-      (((d.y ?? 0) < 0 ? stackOffsetsNeg?.get(d.x ?? 0) : stackOffsetsPos?.get(d.x ?? 0)) || 0);
-    const isPercent = stacking === 'percent';
+    const { top: getStackedY, base: getStackedBase } = stackedValues(this.context, this.config);
 
-    const percentTotals = isPercent ? this.context.stackTotals : undefined;
-
-    const getStackedY = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      const val = d.y ?? 0;
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return ((offset + val) / total) * 100;
-      }
-      return offset + val;
-    };
-
-    const getStackedBase = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return (offset / total) * 100;
-      }
-      return offset;
-    };
-
-    if (stacking) {
-      const totals = this.context.stackTotals;
-      for (const d of data) {
-        const xKey = d.x ?? 0;
-        if (totals) {
-          (d as any).total = totals.get(xKey) || 0;
-          (d as any).stackTotal = totals.get(xKey) || 0;
-          const t = totals.get(xKey) || 1;
-          (d as any).percentage = ((d.y ?? 0) / t) * 100;
-        }
-      }
-    }
+    if (stacking) this.assignStackTotals(data);
 
     const minPointLength = this.config.minPointLength ?? 0;
     const crisp = this.config.crisp !== false;
@@ -180,7 +150,7 @@ export class ColumnChart extends BaseSeries {
 
     bars
       .attr('x', (d: PointOptions) => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-      .attr('width', crisp ? Math.round(barWidth) : barWidth)
+      .attr('width', this.crispSize(barWidth, crisp))
       .attr('fill', (d: PointOptions, i: number) => this.getPointColor(d, i, color, negColor, threshold))
       .attr('display', (d: PointOptions) => d.y == null ? 'none' : null);
 
@@ -211,7 +181,7 @@ export class ColumnChart extends BaseSeries {
     bars
       .attr('y', (d: PointOptions) =>
         this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-      .attr('height', crisp ? Math.round(barWidth) : barWidth)
+      .attr('height', this.crispSize(barWidth, crisp))
       .attr('fill', (d: PointOptions, i: number) => this.getPointColor(d, i, color, negColor, threshold))
       .attr('display', (d: PointOptions) => d.y == null ? 'none' : null);
 
@@ -281,6 +251,17 @@ export class ColumnChart extends BaseSeries {
     }
   }
 
+  private assignStackTotals(data: PointOptions[]): void {
+    const totals = this.context.stackTotals;
+    if (!totals) return;
+    for (const d of data) {
+      const total = totals.get(d.x ?? 0) || 0;
+      (d as any).total = total;
+      (d as any).stackTotal = total;
+      (d as any).percentage = ((d.y ?? 0) / (total || 1)) * 100;
+    }
+  }
+
   private getBarY(d: PointOptions, yAxis: any, baseline: number, minPointLength: number): number {
     const py = yAxis.getPixelForValue(d.y ?? 0);
     const top = Math.min(py, baseline);
@@ -299,6 +280,11 @@ export class ColumnChart extends BaseSeries {
     return crisp ? Math.round(v) : v;
   }
 
+  /** Rounds a bar's thickness, never down to nothing: dense columns stay 1px wide. */
+  private crispSize(size: number, crisp: boolean): number {
+    return crisp && size > 0 ? Math.max(1, Math.round(size)) : size;
+  }
+
   private computeStackedRectParams(
     d: PointOptions, data: PointOptions[],
     barWidth: number, barOffset: number,
@@ -309,13 +295,13 @@ export class ColumnChart extends BaseSeries {
     const { xAxis, yAxis } = this.context;
     if (this.isHorizontal) {
       const y = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const h = crisp ? Math.round(barWidth) : barWidth;
+      const h = this.crispSize(barWidth, crisp);
       const xPos = Math.min(yAxis.getPixelForValue(getStackedY(d)), yAxis.getPixelForValue(getStackedBase(d)));
       const w = Math.max(Math.abs(yAxis.getPixelForValue(getStackedY(d)) - yAxis.getPixelForValue(getStackedBase(d))), minPointLength);
       return { x: xPos, y, w, h };
     } else {
       const x = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const w = crisp ? Math.round(barWidth) : barWidth;
+      const w = this.crispSize(barWidth, crisp);
       const yPos = Math.min(yAxis.getPixelForValue(getStackedY(d)), yAxis.getPixelForValue(getStackedBase(d)));
       const h = Math.max(Math.abs(yAxis.getPixelForValue(getStackedY(d)) - yAxis.getPixelForValue(getStackedBase(d))), minPointLength);
       return { x, y: yPos, w, h };
@@ -331,12 +317,12 @@ export class ColumnChart extends BaseSeries {
     const { xAxis, yAxis } = this.context;
     if (this.isHorizontal) {
       const y = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const h = crisp ? Math.round(barWidth) : barWidth;
+      const h = this.crispSize(barWidth, crisp);
       const xBase = yAxis.getPixelForValue(getStackedBase(d));
       return { x: xBase, y, w: 0.1, h };
     } else {
       const x = this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp);
-      const w = crisp ? Math.round(barWidth) : barWidth;
+      const w = this.crispSize(barWidth, crisp);
       const yBase = yAxis.getPixelForValue(getStackedBase(d));
       return { x, y: yBase, w, h: 0.1 };
     }
@@ -390,13 +376,13 @@ export class ColumnChart extends BaseSeries {
     if (!this.isHorizontal) {
       enter
         .attr('x', d => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('width', crisp ? Math.round(barWidth) : barWidth)
+        .attr('width', this.crispSize(barWidth, crisp))
         .attr('y', baseline)
         .attr('height', 0);
     } else {
       enter
         .attr('y', d => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('height', crisp ? Math.round(barWidth) : barWidth)
+        .attr('height', this.crispSize(barWidth, crisp))
         .attr('x', baseline)
         .attr('width', 0);
     }
@@ -407,14 +393,14 @@ export class ColumnChart extends BaseSeries {
     if (this.isHorizontal) {
       merged.transition().duration(duration)
         .attr('y', (d) => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('height', crisp ? Math.round(barWidth) : barWidth)
+        .attr('height', this.crispSize(barWidth, crisp))
         .attr('x', d => Math.min(baseline, yAxis.getPixelForValue(d.y ?? 0)))
         .attr('width', d => Math.max(Math.abs(yAxis.getPixelForValue(d.y ?? 0) - baseline), minPointLength))
         .attr('fill', (d, i) => this.getPointColor(d, i, color, negColor, threshold));
     } else {
       merged.transition().duration(duration)
         .attr('x', d => this.crispCoord(xAxis.getPixelForValue(d.x ?? 0) + barOffset, crisp))
-        .attr('width', crisp ? Math.round(barWidth) : barWidth)
+        .attr('width', this.crispSize(barWidth, crisp))
         .attr('y', d => this.getBarY(d, yAxis, baseline, minPointLength))
         .attr('height', d => this.getBarHeight(d, yAxis, baseline, minPointLength))
         .attr('fill', (d, i) => this.getPointColor(d, i, color, negColor, threshold));
@@ -469,10 +455,12 @@ export class ColumnChart extends BaseSeries {
       .remove();
 
     const visible = data.filter(d => d.y != null);
+    const baseline = yAxis.getPixelForValue(this.config.threshold ?? 0);
+    const growsBack = (d: PointOptions): boolean => yAxis.getPixelForValue(d.y ?? 0) < baseline;
     const labelX = (d: PointOptions): number => {
       if (horizontal) {
         const end = yAxis.getPixelForValue(d.y ?? 0);
-        return Math.min(end + 6, plotW - 4) + (dlConfig.x ?? 0);
+        return (growsBack(d) ? Math.max(end - 6, 4) : Math.min(end + 6, plotW - 4)) + (dlConfig.x ?? 0);
       }
       return xAxis.getPixelForValue(d.x ?? 0) + barOffset + barWidth / 2 + (dlConfig.x ?? 0);
     };
@@ -491,7 +479,7 @@ export class ColumnChart extends BaseSeries {
     const entering = labels.enter().append('text')
       .attr('x', d => labelX(d))
       .attr('y', d => labelY(d))
-      .attr('text-anchor', horizontal ? 'start' : 'middle')
+      .attr('text-anchor', d => (horizontal ? (growsBack(d) ? 'end' : 'start') : 'middle'))
       .attr('dominant-baseline', 'central')
       .attr('opacity', 0)
       .each(function (d, i) {
@@ -506,6 +494,7 @@ export class ColumnChart extends BaseSeries {
     labels.transition().duration(duration)
       .attr('x', d => labelX(d))
       .attr('y', d => labelY(d))
+      .attr('text-anchor', d => (horizontal ? (growsBack(d) ? 'end' : 'start') : 'middle'))
       .attr('opacity', 1)
       .tween('text', function (d) {
         const node = this;
@@ -517,7 +506,7 @@ export class ColumnChart extends BaseSeries {
           return () => undefined;
         }
         const prev = parseFloat(node.getAttribute('data-value') || '0');
-        const next = d.y ?? 0;
+        const next = correctFloat(d.y ?? 0);
         const decimals = (String(next).split('.')[1] || '').length;
         return (t: number) => {
           const current = prev + (next - prev) * t;
@@ -534,51 +523,12 @@ export class ColumnChart extends BaseSeries {
     const color = this.getColor();
     const data = this.data;
     const { barWidth, barOffset, baseline } = this.computeBarGeometry();
-    const stacking = this.config.stacking;
-    const stackOffsetsPos = this.context.stackOffsetsPos;
-    const stackOffsetsNeg = this.context.stackOffsetsNeg;
-    const offsetFor = (d: PointOptions): number =>
-      (((d.y ?? 0) < 0 ? stackOffsetsNeg?.get(d.x ?? 0) : stackOffsetsPos?.get(d.x ?? 0)) || 0);
-    const isPercent = stacking === 'percent';
     const crisp = this.config.crisp !== false;
     const borderRadius = resolveBorderRadius(this.config.borderRadius);
     const minPointLength = this.config.minPointLength ?? 0;
 
-    const percentTotals = isPercent ? this.context.stackTotals : undefined;
-
-    const getStackedY = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      const val = d.y ?? 0;
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return ((offset + val) / total) * 100;
-      }
-      return offset + val;
-    };
-
-    const getStackedBase = (d: PointOptions): number => {
-      const xKey = d.x ?? 0;
-      const offset = offsetFor(d);
-      if (isPercent && percentTotals) {
-        const total = percentTotals.get(xKey) || 1;
-        return (offset / total) * 100;
-      }
-      return offset;
-    };
-
-    if (stacking) {
-      const totals = this.context.stackTotals;
-      for (const d of data) {
-        const xKey = d.x ?? 0;
-        if (totals) {
-          (d as any).total = totals.get(xKey) || 0;
-          (d as any).stackTotal = totals.get(xKey) || 0;
-          const t = totals.get(xKey) || 1;
-          (d as any).percentage = ((d.y ?? 0) / t) * 100;
-        }
-      }
-    }
+    const { top: getStackedY, base: getStackedBase } = stackedValues(this.context, this.config);
+    this.assignStackTotals(data);
 
     const totalSeries = this.context.totalSeriesOfType || 1;
     const seriesIdx = this.context.indexInType || 0;
@@ -626,41 +576,37 @@ export class ColumnChart extends BaseSeries {
     this.renderColumnDataLabels(data, barWidth, barOffset, baseline, getStackedY, getStackedBase);
   }
 
+  getPointRange(): number | undefined {
+    const configured = this.config.pointRange;
+    return configured !== undefined && configured > 0 ? configured : closestPointRange(this.data);
+  }
+
+  /** Pixels available to all the bars that share one x value. */
+  protected getSlotWidth(): number {
+    return pointSlotWidth(this.context, this.data, this.config.pointRange);
+  }
+
+  /** Pixels from the centre of an x value to the centre of this series' bar there. */
+  getBarCenterOffset(): number {
+    const { barOffset, barWidth } = this.computeBarGeometry();
+    return barOffset + barWidth / 2;
+  }
+
   protected computeBarGeometry() {
-    const { xAxis, yAxis, plotArea } = this.context;
+    const { yAxis, plotArea } = this.context;
     const stacked = !!this.config.stacking;
-    const totalInGroup = stacked ? 1 : (this.config.grouping !== false) ? (this.context.totalSeriesOfType || 1) : 1;
-    const indexInGroup = stacked ? 0 : (this.config.grouping !== false) ? (this.context.indexInType || 0) : 0;
+    const grouping = this.config.grouping !== false;
+    const totalInGroup = grouping
+      ? ((stacked ? this.context.stackGroupCount : this.context.totalSeriesOfType) || 1) : 1;
+    const indexInGroup = grouping
+      ? ((stacked ? this.context.stackGroupIndex : this.context.indexInType) || 0) : 0;
     const groupPadding = this.config.groupPadding ?? 0.2;
     const pointPadding = this.config.pointPadding ?? 0.1;
 
-    let groupWidth: number;
-    if (xAxis instanceof CategoryAxis) {
-      groupWidth = (xAxis as any).getBandwidth();
-    } else if (this.isHorizontal) {
-      groupWidth = plotArea.height / Math.max(this.data.length, 1);
-    } else if (this.config.pointRange !== undefined && this.config.pointRange > 0) {
-      groupWidth = Math.abs(
-        xAxis.getPixelForValue(this.config.pointRange) - xAxis.getPixelForValue(0)
-      );
-    } else {
-      const data = this.data;
-      const evenFallback = plotArea.width / Math.max(data.length, 1) * (1 - groupPadding * 2);
-      if (data.length > 1) {
-        /**
-         * Derive the band from the gap between the first two x values, but fall
-         * back to an even split when that gap is ~0 — otherwise identical or
-         * duplicate leading x values collapse every bar to zero width.
-         */
-        const step = Math.abs(xAxis.getPixelForValue(data[1]?.x ?? 1) - xAxis.getPixelForValue(data[0]?.x ?? 0)) * (1 - groupPadding * 2);
-        groupWidth = step > 0.5 ? step : evenFallback;
-      } else {
-        groupWidth = evenFallback;
-      }
-    }
+    const groupWidth = this.getSlotWidth();
 
     const effectiveGroupPadding = stacked ? 0 : groupPadding;
-    const effectivePointPadding = stacked ? 0 : pointPadding;
+    const effectivePointPadding = stacked && totalInGroup === 1 ? 0 : pointPadding;
 
     /**
      * The group's usable span (band minus group padding), and the per-series
@@ -748,7 +694,7 @@ export class ColumnChart extends BaseSeries {
     const stacked = !!getStackedY;
     /**
      * Stacked columns place their value inside each segment (centred) by default,
-     * matching the conventional behaviour; unstacked columns label above the bar.
+     * matching the conventional behaviour; unstacked columns label past the bar's end.
      */
     const inside = dlConfig.inside ?? stacked;
 
@@ -768,6 +714,11 @@ export class ColumnChart extends BaseSeries {
           const end = segEnd(d);
           const outsidePad = 6;
           const insidePad = 10;
+          if (end < baseline) {
+            return end - outsidePad - textWidth >= 0
+              ? { x: end - outsidePad, anchor: 'end' as const }
+              : { x: Math.min(end + insidePad, plotW - textWidth - 2), anchor: 'start' as const };
+          }
           if (end + outsidePad + textWidth <= plotW) {
             return { x: end + outsidePad, anchor: 'start' as const };
           }
@@ -791,7 +742,13 @@ export class ColumnChart extends BaseSeries {
         return inside ? (segEnd(d) + segStart(d)) / 2 : segEnd(d);
       },
       horizontalPlacement,
-      (this.isHorizontal || inside) ? 0 : -10
+      (d) => {
+        if (this.isHorizontal || inside) return 0;
+        /** A bar that hangs from its baseline takes the label under its end, if it fits in the plot. */
+        const end = segEnd(d);
+        const { height } = this.context.plotArea;
+        return end > baseline && end + 2 * LABEL_GAP <= height ? LABEL_GAP : -LABEL_GAP;
+      }
     );
   }
 
@@ -843,7 +800,7 @@ export class ColumnChart extends BaseSeries {
 
         const i = data.indexOf(d);
         const cx = xAxis.getPixelForValue(d.x ?? 0);
-        const cy = yAxis.getPixelForValue(d.y ?? 0);
+        const cy = yAxis.getPixelForValue(stackedValues(this.context, this.config).top(d));
         const inv = this.context.inverted;
         this.context.events.emit('point:mouseover', {
           point: d, index: i, series: this, event,
@@ -902,5 +859,16 @@ export class ColumnChart extends BaseSeries {
 }
 
 export class BarChart extends ColumnChart {
-  protected isHorizontal = true;
+  protected get isHorizontal(): boolean {
+    return true;
+  }
+
+  getPointRange(): number | undefined {
+    return undefined;
+  }
+
+  protected getSlotWidth(): number {
+    const bandwidth = (this.context.xAxis as { getBandwidth?: () => number }).getBandwidth?.();
+    return bandwidth ?? this.context.plotArea.height / Math.max(this.data.length, 1);
+  }
 }

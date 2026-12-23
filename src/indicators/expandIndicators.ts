@@ -33,18 +33,77 @@ const DEFAULT_LINE = '#7798BF';
 const SIGNAL_COLOR = '#f15c80';
 const HIST_COLOR = '#90ed7d';
 
+function hasPrice(d: PointOptions | null | undefined): boolean {
+  return ((d as any)?.close ?? d?.y) != null;
+}
+
 function buildOHLCV(data: PointOptions[]): OHLCVPoint[] {
-  return data.map((d, i) => {
-    const close = (d as any).close ?? d.y ?? 0;
-    return {
+  const points: OHLCVPoint[] = [];
+  data.forEach((d, i) => {
+    if (!hasPrice(d)) return;
+    const close = (d as any).close ?? d.y;
+    points.push({
       x: d.x ?? i,
       open: (d as any).open ?? close,
       high: (d as any).high ?? close,
       low: (d as any).low ?? close,
       close,
       volume: (d as any).volume ?? (d as any).z,
-    };
+    });
   });
+  return points;
+}
+
+/**
+ * Calculators only see the points that have a price, so a window always spans
+ * `period` of them. The gaps come back as null points at their own x.
+ */
+function restoreGaps(points: PointOptions[], prices: OHLCVPoint[], data: PointOptions[]): PointOptions[] {
+  if (prices.length === data.length) return points;
+  const aligned = points.length === prices.length && points.every((p, i) => p.x === prices[i].x);
+  if (!aligned) return points;
+  let next = 0;
+  return data.map((d, i) => (hasPrice(d) ? points[next++] : { x: d?.x ?? i, y: null }));
+}
+
+function calculate(name: string, data: PointOptions[], params: Record<string, number>): IndicatorResult | null {
+  const calc = IndicatorRegistry.get(name);
+  if (!calc) return null;
+  const prices = buildOHLCV(data);
+  try {
+    const result = calc.calculate(prices, params);
+    const restore = (points: PointOptions[]) => restoreGaps(points, prices, data);
+    return {
+      values: restore(result.values),
+      signal: result.signal && restore(result.signal),
+      histogram: result.histogram && restore(result.histogram),
+      bands: result.bands && {
+        upper: restore(result.bands.upper),
+        lower: restore(result.bands.lower),
+        middle: result.bands.middle && restore(result.bands.middle),
+      },
+    };
+  } catch (error) {
+    console.warn(`KatuCharts: the "${name}" indicator could not be calculated.`, error);
+    return null;
+  }
+}
+
+/** Highcharts names of parameters the calculators know under another name. */
+const PARAM_ALIASES: Record<string, string> = {
+  shortPeriod: 'fastPeriod', longPeriod: 'slowPeriod', standardDeviation: 'stdDev',
+};
+
+function indicatorParams(series: InternalSeriesConfig): Record<string, number> {
+  const params: Record<string, number> = { ...(series as any).params };
+  for (const [alias, name] of Object.entries(PARAM_ALIASES)) {
+    if (params[name] === undefined && params[alias] !== undefined) params[name] = params[alias];
+  }
+  return params;
+}
+
+function indicatorName(series: InternalSeriesConfig): string {
+  return INDICATOR_ALIASES[(series._internalType || '').toLowerCase()];
 }
 
 function resolveLinked(
@@ -58,6 +117,30 @@ function resolveLinked(
   }
   if (typeof linkedTo === 'number' && all[linkedTo]) return all[linkedTo];
   return all.find(s => s !== series && !isIndicatorType(s._internalType)) ?? null;
+}
+
+/**
+ * Results of every indicator of a list, null where one cannot be calculated. An
+ * indicator can be linked to another one, whatever their order in the list, and
+ * then reads its main values.
+ */
+function calculateAll(list: InternalSeriesConfig[]): Map<InternalSeriesConfig, IndicatorResult | null> {
+  const results = new Map<InternalSeriesConfig, IndicatorResult | null>();
+
+  const resolve = (series: InternalSeriesConfig): IndicatorResult | null => {
+    if (results.has(series)) return results.get(series)!;
+    /** Set before resolving the link, so a circular link ends here. */
+    results.set(series, null);
+    const linked = resolveLinked(series, list);
+    if (!linked) return null;
+    const source = isIndicatorType(linked._internalType) ? resolve(linked)?.values : linked._processedData || [];
+    const result = source ? calculate(indicatorName(series), source, indicatorParams(series)) : null;
+    results.set(series, result);
+    return result;
+  };
+
+  list.filter(s => isIndicatorType(s._internalType)).forEach(resolve);
+  return results;
 }
 
 const DISPLAY_NAMES: Record<string, string> = {
@@ -180,26 +263,18 @@ function toConcreteSeries(
 export function expandIndicatorSeries(seriesList: InternalSeriesConfig[]): InternalSeriesConfig[] {
   if (!seriesList.some(s => isIndicatorType(s._internalType))) return seriesList;
 
+  const results = calculateAll(seriesList);
   const expanded: InternalSeriesConfig[] = [];
 
   for (const series of seriesList) {
-    const typeKey = (series._internalType || '').toLowerCase();
-    if (!isIndicatorType(typeKey)) {
+    if (!isIndicatorType(series._internalType)) {
       expanded.push(series);
       continue;
     }
-
-    const calc = IndicatorRegistry.get(INDICATOR_ALIASES[typeKey]);
-    const linked = resolveLinked(series, seriesList);
-
-    if (!calc || !linked) {
-      expanded.push({ ...series, type: 'line' as any, _internalType: 'line' as any, _processedData: [], data: [] } as InternalSeriesConfig);
-      continue;
-    }
-
-    const params = ((series as any).params || {}) as Record<string, number>;
-    const result = calc.calculate(buildOHLCV(linked._processedData || []), params);
-    expanded.push(...toConcreteSeries(series, INDICATOR_ALIASES[typeKey], result, params));
+    const result = results.get(series);
+    expanded.push(...(result
+      ? toConcreteSeries(series, indicatorName(series), result, indicatorParams(series))
+      : [derive(series, 'line', [], {})]));
   }
 
   return expanded.map((s, i) => ({ ...s, index: i }));

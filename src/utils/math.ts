@@ -9,6 +9,14 @@ export function pick<T>(...values: (T | undefined | null)[]): T {
   return values[values.length - 1] as T;
 }
 
+/**
+ * Drops floating-point noise from a value about to be printed (`0.1 + 0.2`
+ * becomes `0.3`). Integers and non-finite values are returned as they are.
+ */
+export function correctFloat(value: number): number {
+  return Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(14)) : value;
+}
+
 export function isNumber(value: unknown): value is number {
   return typeof value === 'number' && isFinite(value);
 }

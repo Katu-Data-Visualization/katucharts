@@ -44,10 +44,12 @@ export class KagiChart extends BaseSeries {
     if (closes.length < 2) return;
 
     const priceRange = arrayMax(closes, -Infinity) - arrayMin(closes, Infinity);
-    const reversalAmount = Math.max(
-      (this.config as any).reversalAmount ?? priceRange * 0.04,
-      1
-    );
+    const configured = Number((this.config as any).reversalAmount);
+    const reversalAmount = Number.isFinite(configured) && configured > 0
+      ? configured
+      : priceRange * 0.04 || 1;
+    /** Slightly under the amount, so 1.15 to 1.05 counts as a full 0.1. */
+    const minReversal = reversalAmount * (1 - 1e-9);
 
     let direction: 'up' | 'down' = closes[1] >= closes[0] ? 'up' : 'down';
     let currentStart = closes[0];
@@ -83,7 +85,7 @@ export class KagiChart extends BaseSeries {
       if (direction === 'up') {
         if (price > currentEnd) {
           currentEnd = price;
-        } else if (currentEnd - price >= reversalAmount) {
+        } else if (currentEnd - price >= minReversal) {
           finalizeSegment(currentStart, currentEnd);
           currentStart = currentEnd;
           currentEnd = price;
@@ -92,7 +94,7 @@ export class KagiChart extends BaseSeries {
       } else {
         if (price < currentEnd) {
           currentEnd = price;
-        } else if (price - currentEnd >= reversalAmount) {
+        } else if (price - currentEnd >= minReversal) {
           finalizeSegment(currentStart, currentEnd);
           currentStart = currentEnd;
           currentEnd = price;
@@ -255,6 +257,11 @@ export class KagiChart extends BaseSeries {
     if (animate) {
       this.emitAfterAnimate(ENTRY_DURATION);
     }
+  }
+
+  /** Lines sit one x unit apart, whatever the x of the prices. */
+  getPointRange(): number | undefined {
+    return 1;
   }
 
   getDataExtents() {

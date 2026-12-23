@@ -19,6 +19,7 @@ import type { BaseSeries } from '../series/BaseSeries';
 import type { AxisInstance } from './Axis';
 import { NO_AXES_TYPES, ZERO_BASE_TYPES, isNonCartesianChart } from '../core/chartTypes';
 import { stackKey, accumulateSignedStackTotals } from '../core/StackComputer';
+import { arrayMin } from '../utils/math';
 
 /** Gap between an axis and the next one outward on the same side. */
 const AXIS_GAP = 8;
@@ -58,6 +59,7 @@ export class AxisCoordinator {
     const seriesInstances = this.host.getSeriesInstances();
     const xAxes = this.host.getXAxes();
     const yAxes = this.host.getYAxes();
+    const inverted = !!options.chart.inverted;
 
     for (let ai = 0; ai < xAxes.length; ai++) {
       const axis = xAxes[ai];
@@ -93,8 +95,10 @@ export class AxisCoordinator {
         const xConfigs = options.series.filter(
           (cfg, si) => seriesInstances[si]?.visible && cfg._xAxisIndex === ai && !noAxesTypes.has(cfg._internalType)
         );
-        const bubblePad = this.computeBubbleRadiusPadding(xConfigs, layout.plotArea.width);
+        const bubblePad = this.computeBubbleRadiusPadding(xConfigs, inverted ? layout.plotArea.height : layout.plotArea.width);
+        axis.pointRange = this.resolvePointRange(axis, relatedSeries, xMax - xMin);
         axis.updateDomain({
+          pointPadding: (axis.pointRange ?? 0) / 2,
           min: xMin,
           max: xMax,
           extraMinPadding: bubblePad,
@@ -162,7 +166,7 @@ export class AxisCoordinator {
       }
 
       if (isFinite(yMin) && isFinite(yMax)) {
-        const bubblePad = this.computeBubbleRadiusPadding(relatedConfigs, layout.plotArea.height);
+        const bubblePad = this.computeBubbleRadiusPadding(relatedConfigs, inverted ? layout.plotArea.width : layout.plotArea.height);
         axis.updateDomain({
           min: yMin,
           max: yMax,
@@ -250,6 +254,14 @@ export class AxisCoordinator {
     if (!axis.hasUserExtremes()) return;
     const current = axis.getExtremes();
     axis.applyUserExtremes(axis.userMin ?? current.min, axis.userMax ?? current.max);
+  }
+
+  /** Closest x distance among the bar-like series of an axis; undefined when there are none. */
+  private resolvePointRange(axis: AxisInstance, series: BaseSeries[], xSpan: number): number | undefined {
+    const ranges = series.map(s => s.getPointRange()).filter((r): r is number => r !== undefined);
+    if (ranges.length === 0) return undefined;
+    const closest = arrayMin(ranges.filter(r => r > 0), 0);
+    return closest || xSpan || (axis.config.type === 'datetime' ? undefined : 1);
   }
 
   private computeBubbleRadiusPadding(configs: any[], plotSize: number): number {
