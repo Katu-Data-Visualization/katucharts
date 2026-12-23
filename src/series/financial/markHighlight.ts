@@ -11,7 +11,7 @@ type Group = Selection<SVGGElement, unknown, null, undefined>;
 export class MarkHighlight {
   /** Parent of the marks. */
   readonly marks: Group;
-  private readonly overlay: Group;
+  readonly overlay: Group;
 
   constructor(seriesGroup: Group, name: string) {
     this.marks = seriesGroup.append('g').attr('class', `katucharts-${name}-marks`);

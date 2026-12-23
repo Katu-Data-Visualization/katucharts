@@ -5,6 +5,7 @@ import { correctFloat } from '../../utils/math';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
 import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import { MarkHighlight } from './markHighlight';
+import { clipToRange, isOutsideRange } from './rangeClip';
 import { INVERTED_TRANSFORM, closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
@@ -87,6 +88,7 @@ export class CandlestickChart extends BaseSeries {
     const selectBorderColor = this.config.states?.select?.borderColor;
 
     const highlight = new MarkHighlight(this.group, 'candlestick');
+    clipToRange([highlight.marks, highlight.overlay], this.group, this.context, this.config);
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
@@ -206,6 +208,7 @@ export class CandlestickChart extends BaseSeries {
       if (isGap(d)) return;
       const high = d.high ?? d.open ?? d.y ?? 0;
       const cx = xAxis.getPixelForValue(d.x ?? i);
+      if (isOutsideRange(cx, this.context, this.config)) return;
       const topY = yAxis.getPixelForValue(high);
 
       let text: string;
@@ -315,6 +318,7 @@ export class OHLCChart extends BaseSeries {
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
     const highlight = new MarkHighlight(this.group, 'ohlc');
+    clipToRange([highlight.marks, highlight.overlay], this.group, this.context, this.config);
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
