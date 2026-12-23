@@ -2,6 +2,18 @@
  * Option types for KatuCharts.
  */
 
+/** Technical indicators, computed from the series named in `linkedTo`. */
+export type IndicatorType =
+  | 'sma' | 'ema' | 'wma' | 'dema' | 'tema'
+  | 'rsi' | 'macd' | 'stochastic' | 'stoch' | 'cci' | 'roc' | 'momentum' | 'mom'
+  | 'bb' | 'bollinger' | 'bollingerbands' | 'atr'
+  | 'vwap' | 'obv'
+  | 'ichimoku' | 'ikh' | 'adx' | 'psar';
+
+/**
+ * Built-in series types. Any other string is accepted too, for types added
+ * through `ChartRegistry.registerType`.
+ */
 export type SeriesType =
   | 'line' | 'spline' | 'area' | 'areaspline' | 'arearange'
   | 'column' | 'bar' | 'barchartrace' | 'scatter' | 'bubble'
@@ -12,7 +24,7 @@ export type SeriesType =
   | 'gauge' | 'solidgauge'
   | 'polar' | 'radar'
   | 'candlestick' | 'ohlc' | 'heikinashi' | 'hollowcandlestick'
-  | 'volume' | 'arearange' | 'baseline' | 'flags'
+  | 'volume' | 'areasplinerange' | 'columnrange' | 'vbp' | 'baseline' | 'flags'
   | 'renko' | 'kagi' | 'pointandfigure' | 'linebreak'
   | 'waterfall' | 'boxplot' | 'pictorial'
   | 'funnel' | 'pyramid'
@@ -23,7 +35,9 @@ export type SeriesType =
   | 'sequencelogo' | 'clusteredheatmap' | 'phylotree' | 'circos'
   | 'circosHeatmap' | 'circosComparative' | 'circosSpiral'
   | 'item' | 'classroom'
-  | 'pcoa';
+  | 'pcoa'
+  | IndicatorType
+  | (string & {});
 
 export type CursorType = 'pointer' | 'default' | 'crosshair' | 'move' | 'help' | 'text' | 'not-allowed';
 
@@ -56,6 +70,14 @@ export interface ChartEventsOptions {
   drillup?: (this: any, event: any) => void;
   beforePrint?: (this: any, event: Event) => void;
   afterPrint?: (this: any, event: Event) => void;
+}
+
+export interface ScrollablePlotAreaOptions {
+  minWidth?: number;
+  minHeight?: number;
+  /** Initial scroll position, from 0 (start) to 1 (end). */
+  scrollPositionX?: number;
+  scrollPositionY?: number;
 }
 
 export interface ChartOptions {
@@ -100,8 +122,11 @@ export interface ChartOptions {
   selectionMarkerFill?: string;
   ignoreHiddenSeries?: boolean;
   colorCount?: number;
+  /** @deprecated Has no effect. Use `StreamAdapter` or `UpdateScheduler` instead. */
   streaming?: StreamingOptions;
   numberFormatter?: (value: number) => string;
+  /** Keeps the plot at least this large and scrolls the overflow inside the container. */
+  scrollablePlotArea?: ScrollablePlotAreaOptions;
   zooming?: {
     type?: 'x' | 'y' | 'xy';
     key?: 'ctrl' | 'alt' | 'shift' | 'meta';
@@ -690,6 +715,7 @@ export interface SeriesOptions {
   sumColor?: string;
   intermediateSumColor?: string;
 
+  /** @deprecated Has no effect. Use `StreamAdapter` or `UpdateScheduler` instead. */
   streaming?: StreamingOptions;
 
   onSeries?: string;
@@ -1173,6 +1199,8 @@ export interface KatuChartsOptions {
   tooltip?: TooltipOptions;
   legend?: LegendOptions;
   plotOptions?: PlotOptions;
+  /** Angular pane of a polar chart. Gauges read `series[].pane`. */
+  pane?: PaneOptions;
   credits?: CreditsOptions;
   exporting?: ExportingOptions;
   loading?: LoadingOptions;
