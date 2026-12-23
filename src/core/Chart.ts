@@ -157,7 +157,7 @@ export class Chart {
     const outerWidth = (this.options.chart.width as number) || dims.width || 600;
     let outerHeight = this.resolveHeight(this.options.chart.height, dims.height);
 
-    const scrollable = (this.options.chart as any).scrollablePlotArea as { minWidth?: number; minHeight?: number; scrollPositionX?: number; scrollPositionY?: number } | undefined;
+    const scrollable = this.options.chart.scrollablePlotArea;
     const useHorizontalScroll = scrollable?.minWidth && scrollable.minWidth > outerWidth;
 
     this.autoHeight = this.options.chart.height == null && !dims.heightMeasured;
@@ -1346,6 +1346,8 @@ export class Chart {
       options = mergeUserOptions(options, rule.chartOptions, { oneToOne: false, allAxes });
     }
 
+    if (this.drillLevels.length > 0) options = this.withDrilledCategories(options);
+
     /** Points already read are passed on as they are, so they stay the same objects. */
     const series = options.series as UserSeries[];
     const current = new Map(this.seriesInstances.map(s => [this.runtimeConfig(s)._uid, this.runtimeConfig(s)]));
@@ -1370,6 +1372,25 @@ export class Chart {
     /** Read before the series are built: several types set `clip: false` on their own config. */
     this.clipDisabled = config.series.some(s => s.clip === false || NO_CLIP_TYPES.has(s._internalType));
     return config;
+  }
+
+  /**
+   * The categories of an axis name the points of the top level. A drilldown
+   * series whose points bring their own names is labelled with those instead;
+   * the user options keep the categories for the way back.
+   */
+  private withDrilledCategories(options: KatuChartsOptions): KatuChartsOptions {
+    if (!options.xAxis) return options;
+    const isNamed = (p: any): boolean => (Array.isArray(p) ? typeof p[0] === 'string' : p?.name !== undefined);
+    const named = new Set((options.series ?? [])
+      .filter(s => Array.isArray(s.data) && s.data.some(isNamed))
+      .map(s => s.xAxis ?? 0));
+    const relabel = (axis: AxisOptions, i: number): AxisOptions => {
+      if (!axis?.categories || !(named.has(i) || (axis.id !== undefined && named.has(axis.id)))) return axis;
+      const { categories: _parent, ...own } = axis;
+      return { ...own, type: 'category' };
+    };
+    return { ...options, xAxis: Array.isArray(options.xAxis) ? options.xAxis.map(relabel) : relabel(options.xAxis, 0) };
   }
 
   private runtimeConfig(series: BaseSeries): RuntimeSeriesConfig {
@@ -1815,7 +1836,7 @@ export class Chart {
     let width = (this.options.chart.width as number) || dims.width;
     let height = this.resolveHeight(this.options.chart.height, dims.height);
 
-    const scrollable = (this.options.chart as any).scrollablePlotArea as { minWidth?: number; minHeight?: number } | undefined;
+    const scrollable = this.options.chart.scrollablePlotArea;
     if (scrollable?.minWidth && scrollable.minWidth > width) width = scrollable.minWidth;
     if (scrollable?.minHeight && scrollable.minHeight > height) height = scrollable.minHeight;
 
@@ -1867,7 +1888,7 @@ export class Chart {
       this.setSize(viewportWidth, viewportHeight);
       return;
     }
-    const sp = (this.options.chart as any).scrollablePlotArea as { minWidth?: number; minHeight?: number } | undefined;
+    const sp = this.options.chart.scrollablePlotArea;
     this.scrollableOuterWidth = viewportWidth;
     this.scrollableOuterHeight = viewportHeight;
     this.scrollableInner.style.width = viewportWidth + 'px';
