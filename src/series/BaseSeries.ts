@@ -3,7 +3,7 @@
  * with shared data labels, selection, clipping, shadow, and inactive state support.
  */
 
-import { Selection } from 'd3-selection';
+import { select, type Selection } from 'd3-selection';
 import 'd3-transition';
 import type { InternalSeriesConfig, SeriesOptions, PointOptions, PlotArea } from '../types/options';
 import type { AxisInstance } from '../axis/Axis';
@@ -130,6 +130,8 @@ export abstract class BaseSeries {
   private _cachedExtents: { xMin: number; xMax: number; yMin: number; yMax: number } | null = null;
   private _onVisibilityChange?: AnimatedRedrawFn;
   private _host?: SeriesHost;
+  /** The mark under the pointer, on series whose marks listen for themselves. */
+  protected hovered: { el: SVGElement; event: MouseEvent } | null = null;
   private _afterAnimateTimer?: ReturnType<typeof setTimeout>;
   /** Counts the changes made to the points, which may stay in the same array. */
   dataVersion = 0;
@@ -328,6 +330,33 @@ export abstract class BaseSeries {
     return exit.on('mouseover mouseout click', null).attr('class', 'katucharts-leaving').style('pointer-events', 'none');
   }
 
+  /** What the tooltip and the crosshair need to know about a mark. */
+  protected hoverPoint(d: PointOptions): { point: PointOptions; index: number; plotX: number; plotY: number } {
+    return { point: d, index: this.data.indexOf(d), plotX: 0, plotY: 0 };
+  }
+
+  protected startHover(el: SVGElement, event: MouseEvent): void {
+    this.hovered = { el, event };
+    this.context.events.emit('point:mouseover', { ...this.hoverPoint(select<SVGElement, PointOptions>(el).datum()), series: this, event });
+  }
+
+  /** A mark that stays under the pointer through a redraw gets no new mouseover, though its point may have changed. */
+  refreshHover(): void {
+    if (!this.hovered) return;
+    if (!this.hovered.el.isConnected) return this.endHover();
+    const { el, event } = this.hovered;
+    this.context.events.emit('point:moved', { ...this.hoverPoint(select<SVGElement, PointOptions>(el).datum()), series: this, event });
+  }
+
+  /** Marks removed with their series get no mouseout either. */
+  private endHover(): void {
+    if (!this.hovered) return;
+    const { el, event } = this.hovered;
+    this.hovered = null;
+    const { point, index } = this.hoverPoint(select<SVGElement, PointOptions>(el).datum());
+    this.context.events.emit('point:mouseout', { point, index, series: this, event });
+  }
+
   /** Dashes of a line already on screen, unless its entry is still using them to draw it. */
   protected drawDashes(path: Selection<SVGPathElement, any, any, any>, dashStyle?: string): void {
     if (Number(path.attr('stroke-dashoffset')) > 0) return;
@@ -368,13 +397,15 @@ export abstract class BaseSeries {
     if (!this.group) return;
 
     const { group } = this;
+    /** A hide still running would leave the series out of sight after it is shown again. */
+    group.interrupt();
     if (animate && this._onVisibilityChange) {
       if (!visible) {
         group
           .transition().duration(300)
           .attr('opacity', 0)
           .on('end', () => {
-            group.style('display', 'none' as any);
+            if (!this.visible) group.style('display', 'none' as any);
           });
       } else {
         this.group
@@ -387,6 +418,7 @@ export abstract class BaseSeries {
       this._onVisibilityChange(500);
     } else {
       this.group.style('display', visible ? '' : 'none');
+      if (visible) this.group.attr('opacity', this.config.opacity ?? 1);
     }
 
     this.context.events.emit('series:visibilityChanged', this, visible);
@@ -434,6 +466,7 @@ export abstract class BaseSeries {
 
   destroy(): void {
     clearTimeout(this._afterAnimateTimer);
+    this.endHover();
     this.group?.remove();
   }
 

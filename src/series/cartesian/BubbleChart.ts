@@ -196,6 +196,12 @@ export class BubbleChart extends BaseSeries {
     return seriesColor;
   }
 
+  protected hoverPoint(d: PointOptions) {
+    const index = this.drawnPoints.indexOf(d);
+    const at = this.positions[index];
+    return { point: d, index, plotX: at?.cx ?? 0, plotY: at?.cy ?? 0 };
+  }
+
   /** Bubbles keep their element over updates, so the handlers read the options and data of the moment. */
   private attachBubbleEvents(bubbles: Selection<SVGCircleElement, PointOptions, any, any>): void {
     bubbles
@@ -207,12 +213,7 @@ export class BubbleChart extends BaseSeries {
           .attr('r', this.bubbleRadius(d) + 4)
           .attr('fill-opacity', Math.min((this.config.fillOpacity ?? 0.5) + 0.3, 1));
         target.style.filter = 'drop-shadow(0 2px 6px rgba(0,0,0,0.3))';
-        const i = this.drawnPoints.indexOf(d);
-        this.context.events.emit('point:mouseover', {
-          point: d, index: i, series: this, event,
-          plotX: this.positions[i]?.cx ?? 0,
-          plotY: this.positions[i]?.cy ?? 0,
-        });
+        this.startHover(target, event);
         d.events?.mouseOver?.call(d, event);
         this.config.point?.events?.mouseOver?.call(d, event);
       })
@@ -225,6 +226,7 @@ export class BubbleChart extends BaseSeries {
           .attr('fill-opacity', this.config.fillOpacity ?? 0.5);
         target.style.filter = '';
         const i = this.drawnPoints.indexOf(d);
+        this.hovered = null;
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
         d.events?.mouseOut?.call(d, event);
         this.config.point?.events?.mouseOut?.call(d, event);

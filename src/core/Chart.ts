@@ -782,6 +782,7 @@ export class Chart {
     } finally {
       this.suppressSeriesAnimation = false;
     }
+    this.refreshFixedOverlay();
     this.interactions.syncResetButton();
     for (const axis of [...this.xAxes, ...this.yAxes]) axis.flushAfterSetExtremes();
     this.events.emit('chart:afterZoom');
@@ -1608,6 +1609,7 @@ export class Chart {
     } catch {
       this.redraw();
     }
+    this.stock?.refreshData();
     this.credits?.refresh();
   }
 
@@ -1639,6 +1641,8 @@ export class Chart {
     const uid = this.runtimeConfig(series)._uid;
     this.syncUserOptions();
     if (options.visible !== undefined) series.userVisible = undefined;
+    /** Its points may have been edited in place, which comparing them cannot tell. */
+    this.drawn.delete(series);
     this.originalUserOptions = {
       ...this.originalUserOptions,
       series: (this.originalUserOptions.series as UserSeries[]).map(s => (s._uid === uid ? mergeSeriesOptions(s, options) : s)),
@@ -1854,6 +1858,7 @@ export class Chart {
 
       if (duration > 0) series.animateUpdate(duration);
       else series.redraw();
+      series.refreshHover();
       this.renderSharedDataLabels(series, cfg, next.xAxis!, next.yAxis!);
     }
 

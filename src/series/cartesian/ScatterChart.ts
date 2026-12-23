@@ -213,6 +213,12 @@ export class ScatterChart extends BaseSeries {
       .style('pointer-events', 'none');
   }
 
+  protected hoverPoint(d: PointOptions) {
+    const index = this.drawnPoints.indexOf(d);
+    const at = this.cachedPositions[index];
+    return { point: d, index, plotX: at?.cx ?? 0, plotY: at?.cy ?? 0 };
+  }
+
   /** Markers keep their element over updates, so the handlers read the options and data of the moment. */
   private attachScatterEvents(markers: Selection<SVGElement, PointOptions, any, any>): void {
     markers
@@ -243,11 +249,7 @@ export class ScatterChart extends BaseSeries {
         if (hoverFillColor) tween.style('fill', hoverFillColor);
         if (hoverLineWidth !== undefined) tween.style('stroke-width', String(hoverLineWidth));
 
-        this.context.events.emit('point:mouseover', {
-          point: d, index: i, series: this, event,
-          plotX: this.cachedPositions[i]?.cx ?? 0,
-          plotY: this.cachedPositions[i]?.cy ?? 0,
-        });
+        this.startHover(target, event);
         d.events?.mouseOver?.call(d, event);
         this.config.point?.events?.mouseOver?.call(d, event);
       })
@@ -265,6 +267,7 @@ export class ScatterChart extends BaseSeries {
         target.style.filter = '';
         tween.style('fill', null).style('stroke-width', null);
 
+        this.hovered = null;
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
         d.events?.mouseOut?.call(d, event);
         this.config.point?.events?.mouseOut?.call(d, event);

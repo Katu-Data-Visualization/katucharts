@@ -731,12 +731,18 @@ export class ColumnChart extends BaseSeries {
   }
 
   /** Bars keep their element over updates, so the handlers read the options and data of the moment. */
+  protected hoverPoint(d: PointOptions) {
+    const { xAxis, yAxis, inverted } = this.context;
+    const cx = xAxis.getPixelForValue(d.x ?? 0);
+    const cy = yAxis.getPixelForValue(stackedValues(this.context, this.config).top(d));
+    return { point: d, index: this.data.indexOf(d), plotX: inverted ? cy : cx, plotY: inverted ? cx : cy };
+  }
+
   protected attachHoverEffects(bars: any): void {
     bars
       .style('cursor', this.barCursor)
       .on('mouseover', (event: MouseEvent, d: PointOptions) => {
         if (this.config.enableMouseTracking === false) return;
-        const { xAxis, yAxis } = this.context;
         const isStacked = !!this.config.stacking;
         const hoverState = this.config.states?.hover;
         const brightness = hoverState?.brightness ?? (isStacked ? 0.2 : 0.1);
@@ -777,14 +783,7 @@ export class ColumnChart extends BaseSeries {
           tween.style('stroke', '#ffffff').style('stroke-width', '2');
         }
 
-        const i = this.data.indexOf(d);
-        const cx = xAxis.getPixelForValue(d.x ?? 0);
-        const cy = yAxis.getPixelForValue(stackedValues(this.context, this.config).top(d));
-        const inv = this.context.inverted;
-        this.context.events.emit('point:mouseover', {
-          point: d, index: i, series: this, event,
-          plotX: inv ? cy : cx, plotY: inv ? cx : cy,
-        });
+        this.startHover(target, event);
         d.events?.mouseOver?.call(d, event);
         this.config.point?.events?.mouseOver?.call(d, event);
       })
@@ -823,6 +822,7 @@ export class ColumnChart extends BaseSeries {
           }
         });
 
+        this.hovered = null;
         const i = this.data.indexOf(d);
         this.context.events.emit('point:mouseout', { point: d, index: i, series: this, event });
         d.events?.mouseOut?.call(d, event);

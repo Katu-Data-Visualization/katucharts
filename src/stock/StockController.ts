@@ -63,9 +63,7 @@ export class StockController {
     const baseData = this.readBaseSeries();
     const events = this.host.getEvents();
     events.on('series:dataChanged', (series: BaseSeries) => {
-      if (series !== this.host.getSeriesInstances()[0]) return;
-      events.emit('series:dataUpdated', this.readBaseSeries());
-      this.syncToAxis();
+      if (series === this.host.getSeriesInstances()[0]) this.refreshData();
     });
 
     const rsCfg = (opts as any).rangeSelector;
@@ -101,6 +99,13 @@ export class StockController {
     }
 
     events.on('chart:afterZoom', () => this.syncToAxis());
+  }
+
+  /** Brings the navigator to the points and the range the chart shows now. */
+  refreshData(): void {
+    if (!this.navigator && !this.rangeSelector) return;
+    this.host.getEvents().emit('series:dataUpdated', this.readBaseSeries());
+    this.syncToAxis();
   }
 
   private syncToAxis(): void {
