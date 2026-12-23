@@ -7,7 +7,7 @@ import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { resolveFillPaint } from '../../utils/gradient';
 import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
-import { stepValues } from '../../utils/math';
+import { arrayMax, stepValues } from '../../utils/math';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,
@@ -220,7 +220,7 @@ export class PolarChart extends BaseSeries {
     }
 
     if (markerEnabled) {
-      const dataMaxForMarker = Math.max(...data.map(d => d.y ?? 0), 1);
+      const dataMaxForMarker = Math.max(1, arrayMax(data.map(d => d.y), 1));
       const minMarkerValue = dataMaxForMarker * 0.02;
       const points = g.selectAll('.katucharts-polar-point')
         .data(data)
@@ -409,7 +409,7 @@ export class PolarChart extends BaseSeries {
     const placed: { x: number; y: number }[] = [];
     const collisionRadius = 16;
     const labelPadding = 6;
-    const dataMax = Math.max(...data.map(d => d.y ?? 0), 1);
+    const dataMax = Math.max(1, arrayMax(data.map(d => d.y), 1));
     const minVisibleValue = dataMax * 0.02;
     const smallCutoff = dataMax * 0.5;
 

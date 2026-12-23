@@ -33,6 +33,21 @@ export function stepValues(start: number, end: number, step: number, maxCount = 
   return values;
 }
 
+/** Number of decimals `value` is written with, including exponent notation (1e-7 has 7). */
+export function decimalPlaces(value: number): number {
+  const [mantissa, exponent] = String(value).split('e');
+  const decimals = (mantissa.split('.')[1]?.length ?? 0) - Number(exponent ?? 0);
+  return Math.min(100, Math.max(0, decimals));
+}
+
+/** Whole multiples of `interval` from `min` to `max` inclusive, free of floating-point noise. */
+export function multiplesOf(interval: number, min: number, max: number): number[] {
+  if (!(interval > 0)) return [];
+  const first = Math.ceil(min / interval - 1e-6);
+  const last = Math.floor(max / interval + 1e-6);
+  return stepValues(first, last, 1).map(n => parseFloat((n * interval).toPrecision(15)) || 0);
+}
+
 /**
  * Smallest finite value, or `fallback` when there is none. Unlike
  * `Math.min(...values)` it works on arrays of any length (spreading ~100k+

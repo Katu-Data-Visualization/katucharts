@@ -17,9 +17,7 @@ export class Legend {
   private group!: Selection<SVGGElement, unknown, null, undefined>;
   private events: EventBus;
   private series: BaseSeries[] = [];
-  private scrollOffset = 0;
-  private contentHeight = 0;
-  private visibleHeight = 0;
+  private page = 0;
 
   constructor(
     config: LegendOptions,
@@ -141,7 +139,7 @@ export class Legend {
     return { columns: cols, itemWidth: computedItemWidth };
   }
 
-  render(series: BaseSeries[], layoutArea: { x: number; y: number; width: number; height: number }): void {
+  render(series: BaseSeries[], layoutArea: { x: number; y: number; width: number; height: number; maxHeight?: number }): void {
     if (this.config.enabled === false || !this.group) return;
 
     this.series = series;
@@ -173,7 +171,8 @@ export class Legend {
     const itemMarginTop = this.config.itemMarginTop ?? 0;
     const itemMarginBottom = this.config.itemMarginBottom ?? 4;
     const lineHeight = this.config.lineHeight ?? 16;
-    const maxHeight = this.config.maxHeight;
+    const isSide = layout === 'vertical' && (this.config.align === 'left' || this.config.align === 'right');
+    const maxHeight = this.config.maxHeight ?? (isSide ? layoutArea.maxHeight : undefined);
     const legendWidth = this.config.width;
 
     const baseFontSize = itemStyle.fontSize as string || DEFAULT_CHART_TEXT_SIZE;
@@ -227,7 +226,9 @@ export class Legend {
       && naturalFlowWidth > availWidth;
     let gridColumns = 0;
     let gridItemWidth = 0;
-    const maxGridRows = LEGEND_MAX_GRID_ROWS;
+    const maxGridRows = maxHeight
+      ? Math.max(1, Math.min(LEGEND_MAX_GRID_ROWS, Math.floor((maxHeight - contentStartY - padding) / rowStep)))
+      : LEGEND_MAX_GRID_ROWS;
     let gridPage = 0;
     let totalGridRows = 0;
 
@@ -386,9 +387,12 @@ export class Legend {
       itemGroup.on('click', () => {
         const eventsConfig = this.config.events;
         if (eventsConfig?.itemClick) {
-          const result = eventsConfig.itemClick.call(s, new Event('legendItemClick'));
-          if (result === false) return;
+          const event = new Event('legendItemClick', { cancelable: true });
+          if (eventsConfig.itemClick.call(s, event) === false || event.defaultPrevented) return;
         }
+        const itemEvent = new Event('legendItemClick', { cancelable: true });
+        const result: unknown = s.config.events?.legendItemClick?.call(s, itemEvent);
+        if (result === false || itemEvent.defaultPrevented) return;
 
         /**
          * Per-category legend items (multi-item series like item/classroom) hide
@@ -407,10 +411,7 @@ export class Legend {
           ? (itemStyle.color as string || this.autoText())
           : (this.config.itemHiddenStyle?.color as string || '#cccccc')
         );
-        const result = s.config.events?.legendItemClick?.call(s, new Event('legendItemClick'));
-        if (result !== false) {
-          this.events.emit('legend:itemClick', s, i);
-        }
+        this.events.emit('legend:itemClick', s, i);
       });
 
       itemGroup.on('mouseover', () => {
@@ -583,14 +584,17 @@ export class Legend {
       totalHeight = Math.max(totalHeight, bubbleTopY + bubbleHeight + padding);
     }
 
-    this.contentHeight = totalHeight;
+    if (maxHeight && totalHeight > maxHeight && !useGrid && this.config.navigation?.enabled !== false) {
+      this.paginate(totalWidth, maxHeight, { top: contentStartY, rowStep, padding });
+      totalHeight = maxHeight;
+    }
 
     if (this.config.backgroundColor || this.config.borderWidth || this.config.shadow) {
       const bg = this.group.insert('rect', ':first-child')
         .attr('class', 'katucharts-legend-bg')
         .attr('x', 0).attr('y', 0)
         .attr('width', totalWidth)
-        .attr('height', maxHeight ? Math.min(totalHeight, maxHeight) : totalHeight)
+        .attr('height', totalHeight)
         .attr('rx', this.config.borderRadius ?? 0)
         .attr('fill', this.config.backgroundColor || 'none')
         .attr('stroke', this.config.borderColor || 'none')
@@ -602,25 +606,20 @@ export class Legend {
     }
 
     if (maxHeight && totalHeight > maxHeight) {
-      this.visibleHeight = maxHeight;
       const clipId = `katucharts-legend-clip-${Math.random().toString(36).slice(2, 8)}`;
-      const defs = this.group.append('defs');
-      defs.append('clipPath').attr('id', clipId)
+      this.group.append('defs').append('clipPath').attr('id', clipId)
         .append('rect')
         .attr('width', totalWidth)
         .attr('height', maxHeight);
-
+      totalHeight = maxHeight;
       this.group.attr('clip-path', `url(#${clipId})`);
-
-      if (this.config.navigation?.enabled !== false) {
-        this.renderNavigationArrows(totalWidth, maxHeight);
-      }
+    } else {
+      this.group.attr('clip-path', null);
     }
 
     const clampedWidth = this.config.maxWidth ? Math.min(totalWidth, this.config.maxWidth) : totalWidth;
 
     const align = this.config.align || 'center';
-    const isSide = layout === 'vertical' && (align === 'left' || align === 'right');
     let legendX: number;
     if (isSide) {
       legendX = layoutArea.x + 2;
@@ -649,63 +648,73 @@ export class Legend {
     }
   }
 
-  private renderNavigationArrows(totalWidth: number, maxHeight: number): void {
+  /**
+   * Shows the items that fit in `maxHeight` one page at a time, over a strip at
+   * the bottom with the arrows and the page number. Whole rows are shown, so no
+   * item is cut and none sits under the arrows.
+   */
+  private paginate(
+    totalWidth: number, maxHeight: number,
+    content: { top: number; rowStep: number; padding: number }
+  ): void {
     const nav = this.config.navigation || {};
     const activeColor = nav.activeColor || '#003399';
     const inactiveColor = nav.inactiveColor || '#cccccc';
     const arrowSize = nav.arrowSize ?? 12;
+    const stripHeight = Math.max(arrowSize, 12) + 6;
 
-    const upArrow = this.group.append('g')
-      .attr('class', 'katucharts-legend-nav-up')
-      .attr('transform', `translate(${totalWidth / 2},${2})`)
-      .style('cursor', 'pointer');
-
-    upArrow.append('path')
-      .attr('d', `M${-arrowSize / 2},${arrowSize / 2} L0,${-arrowSize / 2} L${arrowSize / 2},${arrowSize / 2}`)
-      .attr('fill', this.scrollOffset > 0 ? activeColor : inactiveColor)
-      .attr('stroke', 'none');
-
-    upArrow.on('click', () => {
-      if (this.scrollOffset > 0) {
-        this.scrollOffset = Math.max(0, this.scrollOffset - 40);
-        this.applyScroll();
-      }
+    const { top, rowStep } = content;
+    const rows = Math.max(1, Math.floor((maxHeight - top - stripHeight) / rowStep));
+    const items = this.group.selectAll<SVGGElement, unknown>('.katucharts-legend-item').nodes().map(el => {
+      const [, x, y] = /translate\(([^,]+),([^)]+)\)/.exec(el.getAttribute('transform') || '') ?? [];
+      return { el, x, y: parseFloat(y), row: Math.round((parseFloat(y) - top) / rowStep) };
     });
+    const pages = Math.max(1, Math.ceil((Math.max(0, ...items.map(it => it.row)) + 1) / rows));
+    const bubble = this.config.layout === 'vertical' ? this.group.select<SVGGElement>('.katucharts-bubble-legend') : null;
 
-    const downArrow = this.group.append('g')
-      .attr('class', 'katucharts-legend-nav-down')
-      .attr('transform', `translate(${totalWidth / 2},${maxHeight - 2})`)
-      .style('cursor', 'pointer');
+    const strip = this.group.append('g')
+      .attr('class', 'katucharts-legend-nav')
+      .attr('transform', `translate(${content.padding + arrowSize / 2},${maxHeight - stripHeight / 2})`);
+    const half = arrowSize / 2;
+    const arrow = (name: string, x: number, d: string, step: number) => {
+      const g = strip.append('g')
+        .attr('class', `katucharts-legend-nav-${name}`)
+        .attr('transform', `translate(${x},0)`)
+        .style('cursor', 'pointer');
+      g.append('rect')
+        .attr('x', -half - 3).attr('y', -stripHeight / 2)
+        .attr('width', arrowSize + 6).attr('height', stripHeight)
+        .attr('fill', 'transparent');
+      g.append('path').attr('d', d).attr('stroke', 'none');
+      g.on('click', () => show(this.page + step));
+      return g;
+    };
+    const label = strip.append('text')
+      .attr('class', 'katucharts-legend-nav-page')
+      .attr('text-anchor', 'middle').attr('dy', '0.35em')
+      .attr('font-size', (nav.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE)
+      .attr('fill', (nav.style?.color as string) || (this.config.itemStyle?.color as string) || this.autoText());
+    const labelWidth = this.estimateTextWidth(`${pages}/${pages}`, DEFAULT_CHART_TEXT_SIZE);
+    const downX = Math.min(arrowSize + labelWidth + 12, Math.max(arrowSize + 4, totalWidth - content.padding * 2 - arrowSize));
+    label.attr('x', downX / 2);
+    const quarter = arrowSize / 4;
+    const up = arrow('up', 0, `M${-half},${quarter} L0,${-half} L${half},${quarter} Z`, -1);
+    const down = arrow('down', downX, `M${-half},${-quarter} L0,${half} L${half},${-quarter} Z`, 1);
 
-    downArrow.append('path')
-      .attr('d', `M${-arrowSize / 2},${-arrowSize / 2} L0,${arrowSize / 2} L${arrowSize / 2},${-arrowSize / 2}`)
-      .attr('fill', this.contentHeight > maxHeight + this.scrollOffset ? activeColor : inactiveColor)
-      .attr('stroke', 'none');
-
-    downArrow.on('click', () => {
-      const maxScroll = this.contentHeight - this.visibleHeight;
-      if (this.scrollOffset < maxScroll) {
-        this.scrollOffset = Math.min(maxScroll, this.scrollOffset + 40);
-        this.applyScroll();
+    const show = (page: number): void => {
+      this.page = Math.min(Math.max(page, 0), pages - 1);
+      const first = this.page * rows;
+      for (const { el, x, y, row } of items) {
+        el.style.display = row >= first && row < first + rows ? '' : 'none';
+        el.setAttribute('transform', `translate(${x},${y - first * rowStep})`);
       }
-    });
-  }
-
-  private applyScroll(): void {
-    const offset = this.scrollOffset;
-    this.group.selectAll('.katucharts-legend-item')
-      .each(function() {
-        const el = this as SVGGElement;
-        const current = el.getAttribute('transform') || '';
-        const match = current.match(/translate\(([^,]+),([^)]+)\)/);
-        if (match) {
-          const origY = parseFloat(el.getAttribute('data-orig-y') || match[2]);
-          if (!el.hasAttribute('data-orig-y')) {
-            el.setAttribute('data-orig-y', match[2]);
-          }
-          el.setAttribute('transform', `translate(${match[1]},${origY - offset})`);
-        }
-      });
+      bubble?.style('display', this.page === pages - 1 ? '' : 'none')
+        .attr('transform', `translate(0,${-first * rowStep})`);
+      label.text(`${this.page + 1}/${pages}`);
+      up.select('path').attr('fill', this.page > 0 ? activeColor : inactiveColor);
+      down.select('path').attr('fill', this.page < pages - 1 ? activeColor : inactiveColor);
+    };
+    show(this.page);
   }
 
   /**

@@ -11,7 +11,7 @@ import { SVGRenderer } from './SVGRenderer';
 import { EventBus } from './EventBus';
 import { StateManager } from './StateManager';
 import { ChartRegistry } from './Registry';
-import { LayoutEngine, type LayoutResult } from '../layout/LayoutEngine';
+import { LayoutEngine, type LayoutResult, type SideSpace } from '../layout/LayoutEngine';
 import { createAxis, type AxisInstance } from '../axis/Axis';
 import { BaseSeries, type SeriesContext } from '../series/BaseSeries';
 import { DataLabels } from '../components/DataLabels';
@@ -237,6 +237,7 @@ export class Chart {
       getAxisGroup: () => this.axisGroup,
       getEvents: () => this.events,
       getTooltip: () => this.tooltip,
+      fitAxisSpace: space => this.fitAxisSpace(space),
     });
     this.interactions = new InteractionController({
       getOptions: () => this.options,
@@ -482,9 +483,13 @@ export class Chart {
     this.layout = next;
   }
 
-  /** Recomputes the layout and moves what is drawn once and kept: the plot frame, its clip and the crosshair. */
   private refreshLayout(): void {
     this.computeLayout();
+    this.placePlotFrame();
+  }
+
+  /** Moves what is drawn once and kept to the current plot area: the plot frame, its clip and the crosshair. */
+  private placePlotFrame(): void {
     const { x, y, width, height } = this.layout.plotArea;
     this.plotGroup.attr('transform', `translate(${x},${y})`);
     this.plotGroup.selectChildren('.katucharts-plot-background, .katucharts-plot-border')
@@ -519,6 +524,16 @@ export class Chart {
     }
 
     this.plotGroup.attr('filter', this.options.chart.plotShadow ? 'drop-shadow(3px 3px 6px rgba(0,0,0,0.15))' : null);
+  }
+
+  /**
+   * Recomputes the layout with the room the drawn axes need. The plot area object
+   * is updated in place because the tooltip, crosshair, axes and series hold it.
+   */
+  private fitAxisSpace(space: SideSpace): void {
+    const next = this.layoutEngine.compute(this.options, this.chartWidth, this.chartHeight, space);
+    Object.assign(this.layout, next, { plotArea: Object.assign(this.layout.plotArea, next.plotArea) });
+    this.placePlotFrame();
   }
 
   private createStructuralGroups(): void {
@@ -759,13 +774,13 @@ export class Chart {
   }
 
   /**
-   * For a shared tooltip: returns the nearest point in every tracked, visible
-   * series at the given x, so a single hover renders the whole column. Series
-   * with mouse tracking disabled (e.g. indicator band fills) are excluded.
+   * For a shared tooltip: returns the point of every tracked, visible series at
+   * the given x, so a single hover renders the whole column. A series without a
+   * point there is left out, as are series with mouse tracking disabled (e.g. indicator band fills).
    */
   private collectSharedPointsAt(x: number | string): TooltipPointData[] {
     const result: TooltipPointData[] = [];
-    const xNum = typeof x === 'number' ? x : NaN;
+    const xNum = Number(x);
 
     for (let i = 0; i < this.seriesInstances.length; i++) {
       const s = this.seriesInstances[i];
@@ -775,13 +790,7 @@ export class Chart {
       const data = s.data;
       if (!data || data.length === 0) continue;
 
-      let best: any = null;
-      let bestDist = Infinity;
-      for (const p of data) {
-        if (p.x === undefined || p.x === null) continue;
-        const dist = Math.abs((p.x as number) - xNum);
-        if (dist < bestDist) { bestDist = dist; best = p; }
-      }
+      const best: any = data.find(p => p.x !== undefined && p.x !== null && Number(p.x) === xNum);
       if (!best) continue;
 
       const yVal = best.close ?? best.y ?? best.high;
@@ -1011,7 +1020,6 @@ export class Chart {
   }
 
   private renderAxes(): void {
-    this.plotGroup.selectChildren('.katucharts-plot-line-label').remove();
     this.axes.renderAxes();
   }
 

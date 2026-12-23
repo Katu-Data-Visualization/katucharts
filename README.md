@@ -438,7 +438,7 @@ Both accept a single object or an array for multiple axes.
 | `max` | `number \| null` | auto | Axis maximum |
 | `softMin` | `number` | — | Soft minimum (data can exceed it) |
 | `softMax` | `number` | — | Soft maximum |
-| `tickInterval` | `number` | auto | Interval between ticks |
+| `tickInterval` | `number` | auto | Interval between ticks, placed at its multiples |
 | `tickAmount` | `number` | — | Exact number of ticks |
 | `tickLength` | `number` | `10` | Tick mark length |
 | `tickWidth` | `number` | `1` | Tick mark width |
@@ -448,7 +448,7 @@ Both accept a single object or an array for multiple axes.
 | `gridLineDashStyle` | `string` | `'Solid'` | |
 | `lineWidth` | `number` | `1` | Axis line width |
 | `opposite` | `boolean` | `false` | Place on opposite side (right/top) |
-| `reversed` | `boolean` | `false` | Reverse scale direction |
+| `reversed` | `boolean` | `false` | Reverse scale direction. The x axis of `bar` and inverted charts defaults to `true`, so the first category is on top |
 | `visible` | `boolean` | `true` | |
 | `categories` | `string[]` | — | Category axis values |
 | `crosshair` | `boolean \| object` | `false` | `{ width, color, dashStyle, snap }` |
@@ -699,7 +699,7 @@ tooltip: {
 | `floating` | `boolean` | `false` | Overlap chart area |
 | `x` | `number` | `0` | Horizontal offset |
 | `y` | `number` | `0` | Vertical offset |
-| `maxHeight` | `number` | — | Max height before scrolling |
+| `maxHeight` | `number` | — | Max height before paging (a side legend defaults to the chart height) |
 | `itemDistance` | `number` | `20` | Space between items |
 | `symbolWidth` | `number` | `16` | Legend symbol width |
 | `symbolHeight` | `number` | `12` | Legend symbol height |

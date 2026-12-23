@@ -31,6 +31,11 @@ export interface ScrollableOverlayContext {
   previousOverlay: SVGSVGElement | null;
 }
 
+function translateOf(el: Element): [number, number] {
+  const match = (el.getAttribute('transform') || '').match(/translate\(([^,]+),\s*([^)]+)\)/);
+  return match ? [parseFloat(match[1]), parseFloat(match[2])] : [0, 0];
+}
+
 export function createFixedAxisOverlay(ctx: ScrollableOverlayContext): SVGSVGElement | null {
   const {
     container, renderer, options, plotGroup, layout,
@@ -154,10 +159,13 @@ export function createFixedAxisOverlay(ctx: ScrollableOverlayContext): SVGSVGEle
 
     const bottomAxisGroups = mainSvg.querySelectorAll(bottomAxisSelector);
     bottomAxisGroups.forEach(axisG => {
+      /** An axis on the far side keeps scrolling with the plot; one further out keeps its distance. */
+      const offsetY = translateOf(axisG)[1] - layout.plotArea.height;
+      if (offsetY < 0) return;
       (axisG as SVGElement).style.visibility = 'hidden';
       const wrapper = document.createElementNS(SVG_NS, 'g') as SVGGElement;
       const fixedY = overlayHeight - (chartHeight - bottomAxisOrigY);
-      wrapper.setAttribute('transform', `translate(${plotOffsetX}, ${fixedY})`);
+      wrapper.setAttribute('transform', `translate(${plotOffsetX}, ${fixedY + offsetY})`);
       const clone = axisG.cloneNode(true) as SVGGElement;
       clone.removeAttribute('transform');
       (clone as SVGElement).style.visibility = 'visible';
@@ -178,9 +186,11 @@ export function createFixedAxisOverlay(ctx: ScrollableOverlayContext): SVGSVGEle
 
     const leftAxisGroups = mainSvg.querySelectorAll(leftAxisSelector);
     leftAxisGroups.forEach(axisG => {
+      const offsetX = translateOf(axisG)[0];
+      if (offsetX > 0) return;
       (axisG as SVGElement).style.visibility = 'hidden';
       const wrapper = document.createElementNS(SVG_NS, 'g') as SVGGElement;
-      wrapper.setAttribute('transform', `translate(${plotOffsetX}, ${plotOffsetY})`);
+      wrapper.setAttribute('transform', `translate(${plotOffsetX + offsetX}, ${plotOffsetY})`);
       const clone = axisG.cloneNode(true) as SVGGElement;
       clone.removeAttribute('transform');
       (clone as SVGElement).style.visibility = 'visible';
