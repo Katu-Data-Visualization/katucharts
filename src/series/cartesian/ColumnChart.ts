@@ -9,7 +9,7 @@ import 'd3-transition';
 import { interpolate } from 'd3-interpolate';
 import { BaseSeries, brightenColor, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';
-import { correctFloat } from '../../utils/math';
+import { correctFloat, decimalPlaces } from '../../utils/math';
 import { setAttr, setAttrs } from '../../utils/attrs';
 import { closestPointRange, pointSlotWidth } from './pointGeometry';
 import { stackedValues } from './stacking';
@@ -489,7 +489,7 @@ export class ColumnChart extends BaseSeries {
         }
         const prev = parseFloat(node.getAttribute('data-value') || '0');
         const next = correctFloat(d.y ?? 0);
-        const decimals = (String(next).split('.')[1] || '').length;
+        const decimals = Math.min(100, decimalPlaces(next));
         return (t: number) => {
           const current = prev + (next - prev) * t;
           node.textContent = current.toFixed(decimals);

@@ -86,7 +86,7 @@ describe('data changes read values like the initial data', () => {
     const { chart } = render({ series: [{ type: 'line', data: [1, 2, 3] }] });
     const [series] = chart.series;
     series.setData([5, '50', null, [7, 20]]);
-    expect(series.data.map((p: any) => [p.x, p.y])).toEqual([[0, 5], [1, 50], [7, 20]]);
+    expect(series.data.map((p: any) => [p.x, p.y])).toEqual([[0, 5], [1, 50], [1, null], [7, 20]]);
     series.addPoint(9);
     expect(series.data.at(-1)).toMatchObject({ x: 8, y: 9 });
     series.addPoints([10, [20, 11], 12]);

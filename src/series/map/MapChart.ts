@@ -26,7 +26,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
-import { MAP_COLOR_AXIS_GAP, colorAxisRange, formatMapColorAxisLabel, isMapColorAxisShown, mapValues } from '../../utils/colorAxis';
+import { MAP_COLOR_AXIS_GAP, colorAxisRange, isMapColorAxisShown, mapColorAxisLabels, mapValues } from '../../utils/colorAxis';
 
 const colorSchemeMap: Record<string, (t: number) => string> = {
   'blues': interpolateBlues,
@@ -394,26 +394,25 @@ export class MapChart extends BaseSeries implements BaseMap {
 
     const labelFontSize = (labels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const labelColor = this.autoLabelColor(labels.style?.color as string);
-    const fmt = (v: number) => formatMapColorAxisLabel(cfg, v);
+    const [minLabel, midLabel, maxLabel] = mapColorAxisLabels(cfg, minVal, maxVal);
 
     axisGroup.append('text')
       .attr('x', x + barWidth + 4).attr('y', y + barHeight)
       .attr('font-size', labelFontSize).attr('fill', labelColor)
       .attr('dominant-baseline', 'auto')
-      .text(fmt(minVal));
+      .text(minLabel);
 
     axisGroup.append('text')
       .attr('x', x + barWidth + 4).attr('y', y)
       .attr('font-size', labelFontSize).attr('fill', labelColor)
       .attr('dominant-baseline', 'hanging')
-      .text(fmt(maxVal));
+      .text(maxLabel);
 
-    const midVal = (minVal + maxVal) / 2;
     axisGroup.append('text')
       .attr('x', x + barWidth + 4).attr('y', y + barHeight / 2)
       .attr('font-size', labelFontSize).attr('fill', labelColor)
       .attr('dominant-baseline', 'middle')
-      .text(fmt(midVal));
+      .text(midLabel);
 
     if (title?.text) {
       axisGroup.append('text')
@@ -461,19 +460,19 @@ export class MapChart extends BaseSeries implements BaseMap {
 
     const labelFontSize = (labels.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
     const labelColor = this.autoLabelColor(labels.style?.color as string);
-    const fmt = (v: number) => formatMapColorAxisLabel(cfg, v);
+    const [minLabel, midLabel, maxLabel] = mapColorAxisLabels(cfg, minVal, maxVal);
 
     axisGroup.append('text')
       .attr('x', x).attr('y', y + barHeight + 12)
       .attr('text-anchor', 'start')
       .attr('font-size', labelFontSize).attr('fill', labelColor)
-      .text(fmt(minVal));
+      .text(minLabel);
 
     axisGroup.append('text')
       .attr('x', x + barWidth).attr('y', y + barHeight + 12)
       .attr('text-anchor', 'end')
       .attr('font-size', labelFontSize).attr('fill', labelColor)
-      .text(fmt(maxVal));
+      .text(maxLabel);
 
     if (title?.text) {
       axisGroup.append('text')

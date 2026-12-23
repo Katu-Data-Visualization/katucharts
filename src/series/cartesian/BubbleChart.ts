@@ -154,7 +154,7 @@ export class BubbleChart extends BaseSeries {
   private buildSizeScale(data: PointOptions[]): void {
     const zValues = data.map(d => this.getZValue(d));
     const zMin = this.config.zMin ?? Math.min(arrayMin(zValues, Infinity), 0);
-    const zMax = this.config.zMax ?? Math.max(arrayMax(zValues, -Infinity), 1);
+    const zMax = this.config.zMax ?? (Math.max(arrayMax(zValues, 0), 0) || 1);
 
     const minSize = this.parseSize(this.config.minSize, 8);
     const maxSize = this.parseSize(this.config.maxSize, 30);

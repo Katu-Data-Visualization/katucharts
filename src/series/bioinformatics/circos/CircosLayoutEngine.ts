@@ -101,7 +101,7 @@ export class CircosLayoutEngine {
   ): (v: number) => number {
     const { min, max } = safeMinMax(values);
     if (useLog && min > 0) {
-      return scaleLog().domain([Math.max(min, 1e-10), max || 1]).range([innerR, outerR]).clamp(true) as any;
+      return scaleLog().domain([min > 0 ? min : Math.min(1e-10, (max || 1) / 1e3), max || 1]).range([innerR, outerR]).clamp(true) as any;
     }
     return scaleLinear().domain([min, max || 1]).range([innerR, outerR]) as any;
   }

@@ -90,7 +90,7 @@ export class FlowmapChart extends BaseSeries implements GlobeLayer {
     const animate = this.context.animate;
 
     const weights = this.data.map((p: any) => p.weight ?? p.y ?? p.value ?? 1);
-    const maxWeight = Math.max(1, arrayMax(weights, 1));
+    const maxWeight = Math.max(0, arrayMax(weights, 0)) || 1;
     const baseWidth = cfg.width != null ? (cfg.width <= 1 ? cfg.width * 40 : cfg.width) : 16;
 
     this.data.forEach((point, index) => {

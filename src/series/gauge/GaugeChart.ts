@@ -5,7 +5,8 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, GaugeDialOptions, GaugePivotOptions, PaneOptions, PlotBandOptions } from '../../types/options';
 import { resolvePane } from '../../utils/pane';
-import { templateFormat, stripHtmlTags } from '../../utils/format';
+import { templateFormat, stripHtmlTags, scaleLabels } from '../../utils/format';
+import { correctFloat } from '../../utils/math';
 import { DEFAULT_CHART_TEXT_SIZE, isDarkBackground } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
@@ -14,6 +15,13 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 import { resolvePercent } from '../../utils/geometry';
+
+/** `count` equal steps from `min` to `max`, rounded to two decimals, or to more when the steps are small. */
+function evenTicks(min: number, max: number, count: number): number[] {
+  const step = (max - min) / count;
+  const decimals = step > 0 ? Math.min(100, Math.max(2, 2 - Math.floor(Math.log10(step)))) : 2;
+  return Array.from({ length: count + 1 }, (_, i) => Number((min + step * i).toFixed(decimals)));
+}
 
 export class GaugeChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
@@ -245,7 +253,7 @@ export class GaugeChart extends BaseSeries {
 
   private renderTickMarks(g: any, radius: number, startAngle: number, endAngle: number, min: number, max: number, bandThickness?: number): void {
     const yAxisCfg = ((this.config as any)._yAxis ?? (this.config as any).yAxis) || {};
-    const tickPositions: number[] = yAxisCfg.tickPositions || this.generateTicks(min, max, 5);
+    const tickPositions: number[] = yAxisCfg.tickPositions || evenTicks(min, max, 5);
     const tickLength = yAxisCfg.tickLength ?? 15;
     const tickWidth = yAxisCfg.tickWidth ?? 2;
     const labelsEnabled = yAxisCfg.labels?.enabled !== false;
@@ -275,7 +283,8 @@ export class GaugeChart extends BaseSeries {
       }
     }
 
-    for (const val of tickPositions) {
+    const labels = scaleLabels(tickPositions, String);
+    for (const [i, val] of tickPositions.entries()) {
       const angle = angleScale(val) - Math.PI / 2;
       const outerR = radius - thickness + 2;
       const innerR = outerR - tickLength;
@@ -299,18 +308,9 @@ export class GaugeChart extends BaseSeries {
           .attr('font-weight', '600')
           .attr('fill', fontColor)
           .style('pointer-events', 'none')
-          .text(String(val));
+          .text(labels[i]);
       }
     }
-  }
-
-  private generateTicks(min: number, max: number, count: number): number[] {
-    const step = (max - min) / count;
-    const ticks: number[] = [];
-    for (let i = 0; i <= count; i++) {
-      ticks.push(Math.round((min + step * i) * 100) / 100);
-    }
-    return ticks;
   }
 
   private renderValueLabel(g: any, radius: number, value: number): void {
@@ -333,7 +333,7 @@ export class GaugeChart extends BaseSeries {
         x: this.data[0]?.x, y: value,
       }));
     } else {
-      labelText = value.toString();
+      labelText = String(correctFloat(value));
     }
 
     g.append('text')
@@ -599,7 +599,7 @@ export class SolidGaugeChart extends BaseSeries {
 
   private renderTickMarks(g: any, radius: number, startAngle: number, endAngle: number, min: number, max: number): void {
     const yAxisCfg = ((this.config as any)._yAxis ?? (this.config as any).yAxis) || {};
-    const tickPositions: number[] = yAxisCfg.tickPositions || this.generateTicks(min, max, 5);
+    const tickPositions: number[] = yAxisCfg.tickPositions || evenTicks(min, max, 5);
     const labelsEnabled = yAxisCfg.labels?.enabled !== false;
     const labelStyle = yAxisCfg.labels?.style || {};
     const fontSize = (labelStyle.fontSize as string) || DEFAULT_CHART_TEXT_SIZE;
@@ -608,7 +608,8 @@ export class SolidGaugeChart extends BaseSeries {
     if (max === min) return;
     const angleScale = scaleLinear().domain([min, max]).range([startAngle, endAngle]);
 
-    for (const val of tickPositions) {
+    const labels = scaleLabels(tickPositions, String);
+    for (const [i, val] of tickPositions.entries()) {
       const angle = angleScale(val) - Math.PI / 2;
 
       if (labelsEnabled) {
@@ -621,18 +622,9 @@ export class SolidGaugeChart extends BaseSeries {
           .attr('font-size', fontSize)
           .attr('fill', fontColor)
           .style('pointer-events', 'none')
-          .text(String(val));
+          .text(labels[i]);
       }
     }
-  }
-
-  private generateTicks(min: number, max: number, count: number): number[] {
-    const step = (max - min) / count;
-    const ticks: number[] = [];
-    for (let i = 0; i <= count; i++) {
-      ticks.push(Math.round((min + step * i) * 100) / 100);
-    }
-    return ticks;
   }
 
   private renderValueLabel(g: any, value: number): void {
@@ -655,7 +647,7 @@ export class SolidGaugeChart extends BaseSeries {
         x: this.data[0]?.x, y: value,
       }));
     } else {
-      labelText = value.toString();
+      labelText = String(correctFloat(value));
     }
 
     g.append('text')

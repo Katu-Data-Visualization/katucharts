@@ -5,7 +5,7 @@
 
 import { BaseSeries, staggerDelay, staggerSpread } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
-import { correctFloat } from '../../utils/math';
+import { correctFloat, niceStep } from '../../utils/math';
 import { pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,
@@ -15,8 +15,9 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 
-/** Above this many unit boxes across the price range, an unset boxSize is derived. */
-const MAX_AUTO_BOXES = 10000;
+/** Fewer or more unit boxes than this across the price range, and an unset boxSize is derived. */
+const MIN_AUTO_BOXES = 3;
+const MAX_AUTO_BOXES = 500;
 
 /** Above this many boxes across the price range, a configured boxSize is a mistake that would freeze the page. */
 const MAX_BOXES_PER_COLUMN = 100000;
@@ -107,9 +108,9 @@ export class PointAndFigureChart extends BaseSeries {
   /**
    * A configured boxSize is used as given, unless it would build more than
    * MAX_BOXES_PER_COLUMN boxes in one column. Without one, prices whose
-   * range spans more than MAX_AUTO_BOXES unit boxes get a nice step of about
-   * 1/100 of the range, since every box becomes an element and a unit box on large
-   * prices would build millions of them.
+   * range spans more than MAX_AUTO_BOXES unit boxes, or fewer than a reversal
+   * takes, get a nice step of about 1/100 of the range: a unit box would build
+   * millions of elements on large prices and never reverse on small ones.
    */
   private resolveBoxSize(closes: number[]): number {
     const configured = Number((this.config as any).boxSize);
@@ -119,10 +120,8 @@ export class PointAndFigureChart extends BaseSeries {
     for (const c of closes) { if (c < lo) lo = c; if (c > hi) hi = c; }
     const range = hi - lo;
     if (Number.isFinite(configured) && configured > 0 && range / configured <= MAX_BOXES_PER_COLUMN) return configured;
-    if (!(range > MAX_AUTO_BOXES)) return 1;
-    const raw = range / 100;
-    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-    return [1, 2, 5, 10].find(n => n * mag >= raw)! * mag;
+    if (!(range > 0 && Number.isFinite(range)) || (range >= MIN_AUTO_BOXES && range <= MAX_AUTO_BOXES)) return 1;
+    return niceStep(range / 100);
   }
 
   render(): void {

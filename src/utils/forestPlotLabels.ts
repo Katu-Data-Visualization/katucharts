@@ -5,6 +5,7 @@
  */
 
 import type { InternalConfig, PointOptions } from '../types/options';
+import { fixedOrSignificant, siFormat } from './format';
 import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx } from './chartText';
 
 /** Gap between the plot (or the axis labels) and a text column. */
@@ -26,7 +27,8 @@ export function forestInterval(d: any): { lower: number; upper: number } {
 
 export function forestEstimateText(d: any): string {
   const { lower, upper } = forestInterval(d);
-  return `${(d.x ?? 0).toFixed(2)} [${lower.toFixed(2)}, ${upper.toFixed(2)}]`;
+  const text = (value: number) => fixedOrSignificant(value, 2, siFormat);
+  return `${text(d.x ?? 0)} [${text(lower)}, ${text(upper)}]`;
 }
 
 /** Study name as drawn: shortened when it would take more than its share of the chart. */

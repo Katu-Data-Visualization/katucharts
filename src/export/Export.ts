@@ -395,9 +395,11 @@ export class ExportModule {
         return list[i];
       };
 
-      for (const d of s.data) {
+      for (const [i, d] of s.data.entries()) {
         const { name } = d;
         const x = d.x ?? '';
+        /** A gap that only breaks the line shares the x of the point before it and has nothing to list. */
+        if (i > 0 && d.x != null && d.x === s.data[i - 1].x && keys.every(k => d[k] == null)) continue;
         let row = name != null
           ? nextFree(byName.get(name), () => true) ?? nextFree(byX.get(x), r => r.name == null && sameCategory(r, d))
           : nextFree(byX.get(x), r => r.name == null || sameCategory(r, d));

@@ -40,6 +40,18 @@ export interface AxisHost {
   fitAxisSpace(space: SideSpace): void;
 }
 
+function smallestPositive(series: BaseSeries[], fallback: number): number {
+  let smallest = Infinity;
+  for (const s of series) {
+    for (const d of s.data as any[]) {
+      for (const v of [d.y, d.low, d.high, d.open, d.close]) {
+        if (typeof v === 'number' && v > 0 && v < smallest) smallest = v;
+      }
+    }
+  }
+  return isFinite(smallest) ? smallest : fallback;
+}
+
 export class AxisCoordinator {
   /** What the axes on screen were drawn from. */
   private drawn: unknown[] | null = null;
@@ -172,6 +184,9 @@ export class AxisCoordinator {
         yMin = Math.min(yMin, 0);
         yMax = Math.max(yMax, 0);
       }
+
+      /** Zero has no place on a logarithmic axis, so it starts from the smallest value it can show. */
+      if (axis.config.type === 'logarithmic' && yMin <= 0 && yMax > 0) yMin = smallestPositive(relatedSeries, yMax);
 
       if (isFinite(yMin) && isFinite(yMax)) {
         const bubblePad = this.computeBubbleRadiusPadding(relatedConfigs, inverted ? layout.plotArea.width : layout.plotArea.height);

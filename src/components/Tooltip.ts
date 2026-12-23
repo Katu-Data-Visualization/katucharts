@@ -511,8 +511,7 @@ export class Tooltip {
     const hasCustomPointFmt = !!(seriesTooltip?.pointFormat ?? this.config.pointFormat);
     if ((data.point as any).total !== undefined && !footerFmt && !hasCustomPointFmt) {
       const raw = (data.point as any).total as number;
-      const rounded = Math.round(raw * 1e6) / 1e6;
-      const totalVal = this.formatValue(rounded);
+      const totalVal = this.formatValue(correctFloat(raw));
       totalLine = `<span style="font-size:10px">Total: <b>${totalVal}</b></span><br/>`;
     }
 

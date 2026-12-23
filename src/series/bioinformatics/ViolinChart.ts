@@ -58,7 +58,7 @@ function resolveBandwidth(configured: number | undefined, values: number[]): num
   if (configured !== undefined && configured > 0) return configured;
   const automatic = silvermanBandwidth(values);
   if (automatic > 0) return automatic;
-  return Math.max(Math.abs(values[0]) * 0.01, 1e-3);
+  return Math.abs(values[0]) * 0.01 || 1e-3;
 }
 
 export class ViolinChart extends BaseSeries {

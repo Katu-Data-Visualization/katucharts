@@ -123,9 +123,20 @@ describe('OptionsParser.parse above turboThreshold (bulk path)', () => {
 describe('OptionsParser.parse placeholder points', () => {
   const day = (d: number) => Date.UTC(2024, 0, d);
 
-  it('drops junk entries from data laid out by explicit x, instead of placing them near x=0', () => {
-    const cfg = parse({ series: [{ data: [[day(1), 1], undefined, [NaN, 2], 'x', null, [day(3), 3]] }] });
-    expect((cfg.series[0].data as any[]).map(p => p.x)).toEqual([day(1), day(3)]);
+  it('never places junk near x=0 in data laid out by explicit x', () => {
+    const data = [null, [day(1), 1], undefined, [NaN, 2], 'x', null, [day(3), 3]];
+    const points = (type: string) => (parse({ series: [{ type, data }] }).series[0].data as any[]).map(p => [p.x, p.y]);
+    expect(points('scatter')).toEqual([[day(1), 1], [day(3), 3]]);
+    const gap = [day(1), null];
+    expect(points('line')).toEqual([[day(1), 1], gap, gap, gap, [day(3), 3]]);
+  });
+
+  it('keeps a gap between explicit-x rows above turboThreshold', () => {
+    const data: any[] = Array.from({ length: 1500 }, (_, i) => [1000 + i, i]);
+    data[3] = null;
+    const out = parse({ series: [{ type: 'line', data }] }).series[0].data as any[];
+    expect(out).toHaveLength(1500);
+    expect(out[3]).toMatchObject({ x: 1002, y: null });
   });
 
   it('keeps junk as index-positioned gaps when x comes from the index', () => {

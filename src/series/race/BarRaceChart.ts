@@ -10,6 +10,7 @@ import { easeLinear } from 'd3-ease';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, BorderRadiusOptions } from '../../types/options';
+import { correctFloat, decimalPlaces } from '../../utils/math';
 import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 
 function resolveBorderRadius(val: number | BorderRadiusOptions | undefined, fallback = 0): number {
@@ -40,6 +41,16 @@ const MAX_NAME_COLUMN_RATIO = 0.35;
 const NAME_GAP = 8;
 const VALUE_GAP = 5;
 const MAX_BAR_STEP = 56;
+
+/** Three decimals, or three digits for a value too small to show in them. */
+function raceDecimals(value: number): number {
+  const abs = Math.abs(value);
+  return abs > 0 && abs < 0.01 ? Math.min(20, 2 - Math.floor(Math.log10(abs))) : 3;
+}
+
+function raceValue(value: number, maximumFractionDigits = raceDecimals(value)): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits });
+}
 
 export class BarRaceChart extends BaseSeries {
   private keyframes: RaceKeyframe[] = [];
@@ -157,7 +168,7 @@ export class BarRaceChart extends BaseSeries {
     }
     for (const frame of this.keyframes) {
       for (const { value } of frame.values) {
-        if (Number.isFinite(value)) valueWidth = Math.max(valueWidth, measureTextWidth(value.toLocaleString(), fontPx, 'bold'));
+        if (Number.isFinite(value)) valueWidth = Math.max(valueWidth, measureTextWidth(raceValue(value), fontPx, 'bold'));
       }
     }
     const maxColumn = this.context.plotArea.width * MAX_NAME_COLUMN_RATIO;
@@ -321,7 +332,7 @@ export class BarRaceChart extends BaseSeries {
       .style('pointer-events', 'none')
       .attr('data-value', (d: RaceEntry) => d.value)
       .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + VALUE_GAP)
-      .text((d: RaceEntry) => d.value.toLocaleString());
+      .text((d: RaceEntry) => raceValue(d.value));
 
     const merged = entering.merge(bars);
 
@@ -342,10 +353,10 @@ export class BarRaceChart extends BaseSeries {
           const node = this as SVGTextElement;
           const prev = parseFloat(node.getAttribute('data-value') || '0');
           const next = d.value;
-          const maximumFractionDigits = Math.min(3, (String(next).split('.')[1] ?? '').length);
+          const decimals = Math.min(raceDecimals(next), decimalPlaces(next));
           return (t: number) => {
             const current = t >= 1 ? next : prev + (next - prev) * t;
-            node.textContent = t >= 1 ? next.toLocaleString() : current.toLocaleString(undefined, { maximumFractionDigits });
+            node.textContent = t >= 1 ? raceValue(next) : raceValue(current, decimals);
             node.setAttribute('data-value', String(current));
           };
         });
@@ -361,7 +372,7 @@ export class BarRaceChart extends BaseSeries {
       merged.select('.katucharts-race-value')
         .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + VALUE_GAP)
         .attr('data-value', (d: RaceEntry) => d.value)
-        .text((d: RaceEntry) => d.value.toLocaleString());
+        .text((d: RaceEntry) => raceValue(d.value));
     }
 
     const exiting = bars.exit();
@@ -385,7 +396,8 @@ export class BarRaceChart extends BaseSeries {
       .ticks(Math.max(2, Math.min(5, Math.floor(this.valueScale.range()[1] / 70))))
       .tickSize(-this.context.plotArea.height + 110)
       .tickFormat((d) => {
-        const n = d as number;
+        const n = correctFloat(d as number);
+        if (n >= 1e12) return (n / 1e12).toFixed(1) + 'T';
         if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
         if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
         if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
