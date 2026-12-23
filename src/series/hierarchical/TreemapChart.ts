@@ -1,17 +1,21 @@
-import { treemap, hierarchy, treemapSquarify, treemapBinary, treemapDice, treemapSlice, treemapSliceDice } from 'd3-hierarchy';
+import { treemap, treemapSquarify, treemapBinary, treemapDice, treemapSlice, treemapSliceDice } from 'd3-hierarchy';
 import { select } from 'd3-selection';
 import { color as d3Color, hsl } from 'd3-color';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, TreemapLevelOptions, BorderRadiusOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, readableTextColor } from '../../utils/chartText';
+import { buildTree, findSameNode, isFlatTree } from './hierarchyData';
+import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, readableTextColor } from '../../utils/chartText';
 
 interface LabelSegment {
   text: string;
   fontSize: string;
   fontWeight: string;
 }
+
+/** Longer labels never fit a cell, and unclosed tags make the markup scan quadratic. */
+const MAX_LABEL_CHARS = 1000;
 
 /**
  * Parses a label template containing <br/> line breaks and <b style="font-size: ...">
@@ -23,7 +27,7 @@ function parseLabelSegments(
   defaultFontWeight: string,
 ): LabelSegment[][] {
   if (!raw) return [];
-  const lines = raw.split(/<br\s*\/?>/i);
+  const lines = raw.slice(0, MAX_LABEL_CHARS).split(/<br\s*\/?>/i);
   return lines.map(line => {
     const segments: LabelSegment[] = [];
     const tagRe = /<b(?:\s+style="([^"]*)")?\s*>([\s\S]*?)<\/b>/gi;
@@ -71,6 +75,8 @@ function resolveBorderRadius(val: number | BorderRadiusOptions | undefined): num
 
 export class TreemapChart extends BaseSeries {
   private currentRoot: any = null;
+  /** Data the current drill position belongs to. */
+  private drillData: any[] | null = null;
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -87,7 +93,12 @@ export class TreemapChart extends BaseSeries {
     const alternateDirection = (this.config as any).alternateStartingDirection === true;
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
-    const root = this.buildHierarchy(data);
+    const root = buildTree(data);
+    const isFlat = isFlatTree(data);
+    if (this.currentRoot && this.drillData !== data) {
+      this.currentRoot = findSameNode(root, this.currentRoot);
+    }
+    this.drillData = data;
 
     const renderNode = allowTraversing && this.currentRoot
       ? this.currentRoot
@@ -154,6 +165,10 @@ export class TreemapChart extends BaseSeries {
           return hslC.toString();
         }
         return lc.color;
+      }
+      if (isFlat) {
+        const colored = d.ancestors().find((n: any) => n.data.color);
+        if (colored) return colored.data.color;
       }
       if (dataClassPalette.length > 0) {
         return dataClassPalette[i % dataClassPalette.length];
@@ -264,25 +279,6 @@ export class TreemapChart extends BaseSeries {
     this.renderLabels(leaves, getLevelConfig);
   }
 
-  private buildHierarchy(data: any[]): any {
-    const hasChildren = data.some(d => d.children && d.children.length > 0);
-
-    if (hasChildren) {
-      const prepareNested = (items: any[]): any[] =>
-        items.map(d => {
-          const item: any = { ...d, value: Math.max(0, d.y ?? d.value ?? (d.children ? 0 : 1)) };
-          if (item.children) item.children = prepareNested(item.children);
-          return item;
-        });
-
-      return hierarchy({ children: prepareNested(data) } as any)
-        .sum((d: any) => d.children ? 0 : (d.value || 0));
-    }
-
-    return hierarchy({ children: data.map(d => ({ ...d, value: Math.max(0, d.y ?? d.value ?? 1) })) } as any)
-      .sum((d: any) => d.value || 0);
-  }
-
   /**
    * Renders breadcrumb navigation trail showing the path from root to current node.
    */
@@ -294,7 +290,7 @@ export class TreemapChart extends BaseSeries {
     const separator = breadcrumbsCfg.separator ?? ' / ';
     const style = breadcrumbsCfg.style || {};
     const fontSize = (style.fontSize as string) || '11px';
-    const fontColor = (style.color as string) || DEFAULT_CHART_TEXT_COLOR;
+    const fontColor = (style.color as string) || this.autoLabelColor();
 
     const trail: any[] = [];
     let node = this.currentRoot;
