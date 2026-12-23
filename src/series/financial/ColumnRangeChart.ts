@@ -13,6 +13,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { clipToRange } from './rangeClip';
 
 export class ColumnRangeChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
@@ -43,6 +44,8 @@ export class ColumnRangeChart extends BaseSeries {
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
     const bars: any[] = [];
+    const marks = this.group.append('g').attr('class', 'katucharts-columnrange-marks');
+    clipToRange([marks], this.group, this.context, this.config);
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
@@ -57,7 +60,7 @@ export class ColumnRangeChart extends BaseSeries {
       const barHeight = Math.max(1, Math.abs(yLow - yHigh));
       const fill = d.color || color;
 
-      const rect = this.group.append('rect')
+      const rect = marks.append('rect')
         .attr('class', 'katucharts-columnrange-bar')
         .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .attr('x', cx - barWidth / 2)

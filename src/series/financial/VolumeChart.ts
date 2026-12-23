@@ -8,6 +8,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { clipToRange } from './rangeClip';
 
 export class VolumeChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
@@ -35,6 +36,8 @@ export class VolumeChart extends BaseSeries {
     const hoverBrighten = this.config.states?.hover?.brightness ?? 0.1;
 
     const bars: any[] = [];
+    const marks = this.group.append('g').attr('class', 'katucharts-volume-marks');
+    clipToRange([marks], this.group, this.context, this.config);
 
     for (let i = 0; i < data.length; i++) {
       const d = data[i] as any;
@@ -52,7 +55,7 @@ export class VolumeChart extends BaseSeries {
       const barStart = Math.min(yTop, yBottom);
       const barHeight = Math.abs(yBottom - yTop);
 
-      const rect = this.group.append('rect')
+      const rect = marks.append('rect')
         .attr('class', 'katucharts-volume-bar')
         .attr('transform', inverted ? INVERTED_TRANSFORM : null)
         .attr('x', cx - barWidth / 2)
