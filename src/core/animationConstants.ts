@@ -4,7 +4,7 @@
  * are smoothed to a clearly perceivable ~300 ms with cubic-out easing.
  */
 
-import { easeCubicOut, easeCubicInOut } from 'd3-ease';
+import { easeCubicOut } from 'd3-ease';
 
 export const ENTRY_DURATION = 600;
 export const ENTRY_STAGGER_PER_ITEM = 8;
@@ -22,4 +22,3 @@ export const HOVER_INACTIVE_DURATION = 250;
 
 export const EASE_ENTRY = easeCubicOut;
 export const EASE_HOVER = easeCubicOut;
-export const EASE_UPDATE = easeCubicInOut;
