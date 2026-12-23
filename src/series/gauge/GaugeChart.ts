@@ -5,8 +5,9 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, GaugeDialOptions, GaugePivotOptions, PaneOptions, PlotBandOptions } from '../../types/options';
+import { resolvePane } from '../../utils/pane';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, isDarkBackground } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -24,7 +25,7 @@ export class GaugeChart extends BaseSeries {
     const animate = this.context.animate;
     const cx = plotArea.width / 2;
 
-    const paneCfg: PaneOptions = (this.config as any).pane || {};
+    const paneCfg = resolvePane(this.context.pane, (this.config as any).pane);
     const startAngleDeg = paneCfg.startAngle ?? -90;
     const endAngleDeg = paneCfg.endAngle ?? 90;
     const startAngle = startAngleDeg * Math.PI / 180;
@@ -40,15 +41,13 @@ export class GaugeChart extends BaseSeries {
     const max = ((this.config as any)._yAxis ?? (this.config as any).yAxis)?.max ?? this.config.max ?? 100;
     const value = this.data[0]?.y ?? 0;
 
-    const wrap = (this.config as any).wrap !== false;
+    const wrap = (this.config as any).wrap ?? Math.abs(endAngleDeg - startAngleDeg) >= 360;
     const overshoot = (this.config as any).overshoot ?? 0;
 
     let clampedValue = value;
-    if (wrap) {
-      const range = max - min;
-      if (range > 0) {
-        clampedValue = min + ((value - min) % range + range) % range;
-      }
+    const range = max - min;
+    if (wrap && range > 0 && (value < min || value > max)) {
+      clampedValue = min + ((value - min) % range + range) % range;
     }
 
     const overshootRad = overshoot * Math.PI / 180;
@@ -87,7 +86,7 @@ export class GaugeChart extends BaseSeries {
     const dialCfg: GaugeDialOptions = (this.config as any).dial || {};
     const pivotCfg: GaugePivotOptions = (this.config as any).pivot || {};
 
-    const dialColor = dialCfg.backgroundColor || '#333';
+    const dialColor = dialCfg.backgroundColor || this.inkColor();
     const dialBorderColor = dialCfg.borderColor || 'none';
     const dialBorderWidth = dialCfg.borderWidth ?? 0;
     const dialBaseWidth = dialCfg.baseWidth ?? 8;
@@ -172,6 +171,11 @@ export class GaugeChart extends BaseSeries {
     if (animate) {
       this.emitAfterAnimate(ENTRY_DURATION + 100);
     }
+  }
+
+  /** Color of the needle and ticks, lightened on dark backgrounds. */
+  private inkColor(): string {
+    return isDarkBackground(this.context.backgroundColor) ? this.autoLabelColor() : '#333';
   }
 
   private buildNeedlePath(angle: number, dialRadius: number, rearLength: number, baseWidth: number, topWidth: number): string {
@@ -283,7 +287,7 @@ export class GaugeChart extends BaseSeries {
         .attr('y1', innerR * Math.sin(angle))
         .attr('x2', outerR * Math.cos(angle))
         .attr('y2', outerR * Math.sin(angle))
-        .attr('stroke', '#333')
+        .attr('stroke', this.inkColor())
         .attr('stroke-width', tickWidth);
 
       if (labelsEnabled) {
@@ -373,7 +377,7 @@ export class SolidGaugeChart extends BaseSeries {
     const max = ((this.config as any)._yAxis ?? (this.config as any).yAxis)?.max ?? this.config.max ?? 100;
     const isMultiArc = this.data.length > 1;
 
-    const paneCfg: PaneOptions = (this.config as any).pane || {};
+    const paneCfg = resolvePane(this.context.pane, (this.config as any).pane);
     const startAngle = (paneCfg.startAngle ?? -135) * Math.PI / 180;
     const endAngle = (paneCfg.endAngle ?? 135) * Math.PI / 180;
 
