@@ -3,6 +3,7 @@
  */
 
 import type { ExportTableOptions, InternalColumnDef } from '../../types/datatable-options';
+import { resolveCellValue } from '../columns/ColumnDef';
 
 export class TableExport {
   static exportCSV(
@@ -51,6 +52,7 @@ export class TableExport {
   ): string {
     const delimiter = options?.delimiter ?? ',';
     const lineDelimiter = options?.lineDelimiter ?? '\n';
+    const decimalPoint = options?.decimalPoint ?? '.';
     const includeHeaders = options?.includeHeaders !== false;
     const visibleCols = columns.filter(c => c._visible);
 
@@ -62,7 +64,8 @@ export class TableExport {
 
     for (const row of data) {
       const values = visibleCols.map(col => {
-        const val = row[col.field];
+        const val = resolveCellValue(row, col);
+        if (typeof val === 'number') return TableExport.quoteCSV(String(val).replace('.', decimalPoint), delimiter);
         return TableExport.escapeCSV(val != null ? String(val) : '', delimiter);
       });
       lines.push(values.join(delimiter));
@@ -82,7 +85,7 @@ export class TableExport {
     const rows = data.map(row => {
       const obj: Record<string, any> = {};
       for (const col of visibleCols) {
-        obj[col.field] = row[col.field];
+        obj[col.field] = resolveCellValue(row, col);
       }
       return obj;
     });
@@ -109,7 +112,7 @@ export class TableExport {
     for (const row of data) {
       lines.push('<tr>');
       for (const col of visibleCols) {
-        const val = row[col.field];
+        const val = resolveCellValue(row, col);
         lines.push(`<td>${TableExport.escapeHTML(val != null ? String(val) : '')}</td>`);
       }
       lines.push('</tr>');
@@ -130,6 +133,10 @@ export class TableExport {
     if (/^[=+\-@\t\r]/.test(str) && !/^-?\d+(?:[.,]\d+)?$/.test(str)) {
       str = "'" + str;
     }
+    return TableExport.quoteCSV(str, delimiter);
+  }
+
+  private static quoteCSV(str: string, delimiter: string): string {
     if (str.includes(delimiter) || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return '"' + str.replace(/"/g, '""') + '"';
     }
