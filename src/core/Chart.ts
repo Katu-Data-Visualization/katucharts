@@ -649,13 +649,13 @@ export class Chart {
   }
 
   /**
-   * For a shared tooltip: returns the nearest point in every tracked, visible
-   * series at the given x, so a single hover renders the whole column. Series
-   * with mouse tracking disabled (e.g. indicator band fills) are excluded.
+   * For a shared tooltip: returns the point of every tracked, visible series at
+   * the given x, so a single hover renders the whole column. A series without a
+   * point there is left out, as are series with mouse tracking disabled (e.g. indicator band fills).
    */
   private collectSharedPointsAt(x: number | string): TooltipPointData[] {
     const result: TooltipPointData[] = [];
-    const xNum = typeof x === 'number' ? x : NaN;
+    const xNum = Number(x);
 
     for (let i = 0; i < this.seriesInstances.length; i++) {
       const s = this.seriesInstances[i];
@@ -665,13 +665,7 @@ export class Chart {
       const data = s.data;
       if (!data || data.length === 0) continue;
 
-      let best: any = null;
-      let bestDist = Infinity;
-      for (const p of data) {
-        if (p.x === undefined || p.x === null) continue;
-        const dist = Math.abs((p.x as number) - xNum);
-        if (dist < bestDist) { bestDist = dist; best = p; }
-      }
+      const best: any = data.find(p => p.x !== undefined && p.x !== null && Number(p.x) === xNum);
       if (!best) continue;
 
       const yVal = best.close ?? best.y ?? best.high;
