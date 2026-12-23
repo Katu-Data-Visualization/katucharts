@@ -3,34 +3,61 @@
   "version": "0.2.32",
   "description": "D3.js charting library with a simple declarative interface",
   "type": "module",
-  "main": "./dist/katucharts.umd.js",
+  "main": "./dist/katucharts.cjs",
   "module": "./dist/katucharts.es.js",
+  "unpkg": "./dist/katucharts.umd.js",
+  "jsdelivr": "./dist/katucharts.umd.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/katucharts.es.js",
-      "require": "./dist/katucharts.umd.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/katucharts.es.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/katucharts.cjs"
+      }
     },
     "./bio": {
-      "import": "./dist/katucharts-bio.es.js",
-      "require": "./dist/katucharts-bio.umd.js",
-      "types": "./dist/bio.d.ts"
+      "import": {
+        "types": "./dist/bio.d.ts",
+        "default": "./dist/katucharts-bio.es.js"
+      },
+      "require": {
+        "types": "./dist/bio.d.cts",
+        "default": "./dist/katucharts-bio.cjs"
+      }
     },
     "./finance": {
-      "import": "./dist/katucharts-finance.es.js",
-      "require": "./dist/katucharts-finance.umd.js",
-      "types": "./dist/finance.d.ts"
+      "import": {
+        "types": "./dist/finance.d.ts",
+        "default": "./dist/katucharts-finance.es.js"
+      },
+      "require": {
+        "types": "./dist/finance.d.cts",
+        "default": "./dist/katucharts-finance.cjs"
+      }
     },
     "./datatable": {
-      "import": "./dist/katucharts-datatable.es.js",
-      "require": "./dist/katucharts-datatable.umd.js",
-      "types": "./dist/datatable.d.ts"
+      "import": {
+        "types": "./dist/datatable.d.ts",
+        "default": "./dist/katucharts-datatable.es.js"
+      },
+      "require": {
+        "types": "./dist/datatable.d.cts",
+        "default": "./dist/katucharts-datatable.cjs"
+      }
     },
     "./react": {
-      "import": "./dist/katucharts-react.es.js",
-      "require": "./dist/katucharts-react.umd.js",
-      "types": "./dist/react.d.ts"
+      "import": {
+        "types": "./dist/react.d.ts",
+        "default": "./dist/katucharts-react.es.js"
+      },
+      "require": {
+        "types": "./dist/react.d.cts",
+        "default": "./dist/katucharts-react.cjs"
+      }
     }
   },
   "keywords": [
@@ -47,22 +74,23 @@
   ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build && BUILD_ENTRY=bio vite build && BUILD_ENTRY=finance vite build && BUILD_ENTRY=datatable vite build && BUILD_ENTRY=react vite build && tsc --emitDeclarationOnly",
+    "build": "node scripts/build.mjs",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false"
   },
   "dependencies": {
-    "@noble/curves": "^2.2.0",
-    "d3": "^7.9.0",
-    "d3-sankey": "^0.12.3",
-    "topojson-client": "^3.1.0"
+    "@types/d3": "^7.4.3"
   },
   "devDependencies": {
-    "@types/d3": "^7.4.3",
+    "@noble/curves": "^2.2.0",
     "@types/d3-sankey": "^0.12.5",
     "@types/react": "^18.0.0",
     "@types/topojson-client": "^3.1.5",
+    "d3": "^7.9.0",
+    "d3-sankey": "^0.12.3",
     "jsdom": "^24.0.0",
+    "topojson-client": "^3.1.0",
     "typescript": "^5.4.0",
     "vite": "^5.4.0",
     "vitest": "^2.0.0"
