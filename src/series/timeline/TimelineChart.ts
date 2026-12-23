@@ -3,6 +3,7 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
+import { ganttRow } from '../../utils/ganttRows';
 import { DEFAULT_CHART_TEXT_SIZE, parseFontSizePx, measureTextWidth, fitTextToWidth } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
@@ -35,6 +36,9 @@ interface TimelineNode {
   marker: any;
 }
 
+/** Least distance between neighbouring labels. */
+const LABEL_GAP = 8;
+
 interface LabelLine {
   text: string;
   bold: boolean;
@@ -57,6 +61,7 @@ interface LabelBounds {
  */
 export class TimelineChart extends BaseSeries {
   private nodes: TimelineNode[] = [];
+  private labelLines: LabelLine[][] = [];
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -84,6 +89,7 @@ export class TimelineChart extends BaseSeries {
 
     const inverted = !!this.context.inverted;
     this.nodes = this.layoutNodes(inverted);
+    this.layoutLabels(inverted);
 
     this.renderBaseline(inverted);
     this.nodes.forEach(node => this.renderNode(node, inverted));
@@ -91,6 +97,76 @@ export class TimelineChart extends BaseSeries {
     if (this.context.animate) {
       this.emitAfterAnimate(ENTRY_DURATION + data.length * ENTRY_STAGGER_PER_ITEM);
     }
+  }
+
+  /**
+   * Label lines per node. Labels keep their natural width unless they would run
+   * out of the plot or into the next label on the same side; then every label of
+   * that side is wrapped to the room it has.
+   */
+  private layoutLabels(inverted: boolean): void {
+    const dlCfg = this.config.dataLabels || {};
+    this.labelLines = this.nodes.map(node => this.buildLabelLines(node.point, node.index));
+    if (dlCfg.enabled === false) return;
+    const { plotArea } = this.context;
+    const frame = this.labelFrame();
+    const boxWidth = (lines: LabelLine[]): number =>
+      Math.max(0, ...lines.map(l => measureTextWidth(l.text, this.labelFontPx(), l.bold ? 'bold' : 'normal'))) + frame * 2;
+
+    for (const side of [1, -1]) {
+      const own = this.nodes.filter(node => node.side === side);
+      if (inverted) {
+        for (const node of own) {
+          const room = plotArea.width / 2 - node.radius - (dlCfg.distance ?? 22);
+          if (boxWidth(this.labelLines[node.index]) > room) this.wrapLabel(node.index, room - frame * 2);
+        }
+        continue;
+      }
+      let previousEnd = -Infinity;
+      let collides = false;
+      for (const node of own) {
+        const width = boxWidth(this.labelLines[node.index]);
+        const start = this.clampLabelStart(node.cx - width / 2, width);
+        if (width > plotArea.width || start < previousEnd) collides = true;
+        previousEnd = start + width;
+      }
+      if (!collides) continue;
+      const slot = own.length > 1 ? own[1].cx - own[0].cx : plotArea.width;
+      /** The outer labels are pushed inwards by the plot edge, which leaves them less than a slot. */
+      const room = Math.min(slot - LABEL_GAP, (this.nodes[0].cx + slot - LABEL_GAP) * 2 / 3, plotArea.width);
+      for (const node of own) this.wrapLabel(node.index, room - frame * 2);
+    }
+  }
+
+  private wrapLabel(index: number, maxWidth: number): void {
+    const fontPx = this.labelFontPx();
+    const room = Math.max(maxWidth, fontPx * 2);
+    this.labelLines[index] = this.labelLines[index].flatMap(({ text, bold }) => {
+      const weight = bold ? 'bold' : 'normal';
+      const lines: string[] = [];
+      for (const word of text.split(/\s+/)) {
+        const joined = lines.length > 0 ? `${lines[lines.length - 1]} ${word}` : word;
+        if (lines.length > 0 && measureTextWidth(joined, fontPx, weight) <= room) lines[lines.length - 1] = joined;
+        else lines.push(fitTextToWidth(word, room, fontPx, weight));
+      }
+      return lines.map(line => ({ text: line, bold }));
+    });
+  }
+
+  private clampLabelStart(start: number, width: number): number {
+    return Math.max(0, Math.min(start, this.context.plotArea.width - width));
+  }
+
+  private labelFontPx(): number {
+    return parseFontSizePx((this.config.dataLabels?.style?.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);
+  }
+
+  /** Space the box adds on each side of the text. */
+  private labelFrame(): number {
+    const dlCfg = this.config.dataLabels || {};
+    const borderWidth = (dlCfg.borderWidth as number | undefined) ?? 1.5;
+    if (!borderWidth && (dlCfg.backgroundColor ?? 'none') === 'none') return 0;
+    return (dlCfg.padding ?? 5) + borderWidth / 2;
   }
 
   private layoutNodes(inverted: boolean): TimelineNode[] {
@@ -244,15 +320,18 @@ export class TimelineChart extends BaseSeries {
     const dlCfg = this.config.dataLabels || {};
     if (dlCfg.enabled === false) return null;
 
-    const lines = this.buildLabelLines(node.point, node.index);
+    const lines = this.labelLines[node.index];
     if (!lines.length) return null;
 
     const style = dlCfg.style || {};
-    const fontPx = parseFontSizePx((style.fontSize as string) || DEFAULT_CHART_TEXT_SIZE);
+    const fontPx = this.labelFontPx();
     const lineHeight = fontPx * 1.28;
     const labelColor = dlCfg.color || (style.color as string) || this.autoLabelColor();
     const gap = node.radius + (dlCfg.distance ?? 22);
-    const anchorX = inverted ? node.cx + node.side * gap : node.cx;
+    const width = Math.max(...lines.map(l => measureTextWidth(l.text, fontPx, l.bold ? 'bold' : 'normal'))) + this.labelFrame() * 2;
+    const anchorX = inverted
+      ? node.cx + node.side * gap
+      : this.clampLabelStart(node.cx - width / 2, width) + width / 2;
     const anchorY = inverted ? node.cy : node.cy + node.side * gap;
     const textAnchor = inverted ? (node.side > 0 ? 'start' : 'end') : 'middle';
 
@@ -433,10 +512,10 @@ export class GanttChart extends BaseSeries {
   }
 
   render(): void {
-    const { xAxis, plotArea, colors } = this.context;
+    const { xAxis, colors } = this.context;
     const data = this.data;
-    const barHeight = Math.min(25, (plotArea.height / Math.max(data.length, 1)) * 0.7);
-    const rowHeight = plotArea.height / Math.max(data.length, 1);
+    const { rowHeight, rowCenter } = this.rowGeometry();
+    const barHeight = Math.min(25, rowHeight * 0.7);
 
     data.forEach((d, i) => {
       const start = (d as any).start ?? d.x ?? 0;
@@ -451,7 +530,7 @@ export class GanttChart extends BaseSeries {
       }
       const x1 = xAxis.getPixelForValue(start);
       const x2 = xAxis.getPixelForValue(end);
-      const y = i * rowHeight + (rowHeight - barHeight) / 2;
+      const y = rowCenter(d, i) - barHeight / 2;
       const color = d.color || colors[i % colors.length];
       const barWidth = x2 - x1;
       const finalWidth = x2 === x1 ? 0 : Math.max(1, barWidth);
@@ -490,6 +569,25 @@ export class GanttChart extends BaseSeries {
         this.firePointClick(d, i, event);
       });
     });
+  }
+
+  /** With categories the rows are the slots of the y axis; without, they fill the plot from the top. */
+  private rowGeometry(): { rowHeight: number; rowCenter: (d: PointOptions, i: number) => number } {
+    const { plotArea, allSeries } = this.context;
+    const yAxis = this.context.yAxis as any;
+    const categories: string[] | undefined = yAxis?.config?.categories;
+    if (categories && categories.length > 0 && typeof yAxis.getBandwidth === 'function') {
+      return {
+        rowHeight: yAxis.getBandwidth(),
+        rowCenter: (d, i) => yAxis.getPixelForValue(ganttRow(d, i, categories)),
+      };
+    }
+    let rows = 1;
+    for (const s of allSeries ?? [this]) {
+      if (s instanceof GanttChart && s.visible) s.data.forEach((d, i) => { rows = Math.max(rows, ganttRow(d, i) + 1); });
+    }
+    const rowHeight = plotArea.height / rows;
+    return { rowHeight, rowCenter: (d, i) => (ganttRow(d, i) + 0.5) * rowHeight };
   }
 
   /**
