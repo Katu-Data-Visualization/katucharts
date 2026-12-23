@@ -49,6 +49,10 @@ export class Tooltip {
     if (config.enabled === false) return;
 
     events.on('point:mouseover', (data: any) => this.show(data));
+    /** A redraw moved or changed the point the tooltip is showing. */
+    events.on('point:moved', (data: any) => {
+      if (this.shownData && !this.hideTimeout && this.shownData.series.config?.index === data.series.config.index) this.show(data);
+    });
     events.on('point:mouseout', (data: any) => {
       if (this.config.shared && data?.series) {
         const name = data.series?.config?.name ?? data.series?.name ?? '';

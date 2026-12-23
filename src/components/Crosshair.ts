@@ -72,7 +72,9 @@ export class Crosshair {
     const xSnap = xOpts.snap !== false;
     const ySnap = yOpts.snap !== false;
 
-    events.on('point:mouseover', (data: any) => {
+    let shownFor: number | undefined;
+    const follow = (data: any) => {
+      shownFor = data.series?.config?.index;
       if (this.hideTimeout) {
         clearTimeout(this.hideTimeout);
         this.hideTimeout = null;
@@ -93,6 +95,11 @@ export class Crosshair {
           this.updateLabel(this.yLabel, yOpts.label!, data.point?.y ?? data.plotY, -2, yPos, 'y');
         }
       }
+    };
+    events.on('point:mouseover', follow);
+    /** A redraw moved the point the lines are on. */
+    events.on('point:moved', (data: any) => {
+      if (!this.hideTimeout && shownFor === data.series.config.index) follow(data);
     });
 
     events.on('point:mouseout', () => this.scheduleHide());
