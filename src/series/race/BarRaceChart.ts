@@ -10,7 +10,7 @@ import { easeLinear } from 'd3-ease';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, BorderRadiusOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 
 function resolveBorderRadius(val: number | BorderRadiusOptions | undefined, fallback = 0): number {
   if (val === undefined) return fallback;
@@ -35,10 +35,20 @@ const DEFAULT_COLORS = [
   '#df5353', '#7798bf', '#aaeeee',
 ];
 
+/** Share of the plot width the name column may take before names are shortened. */
+const MAX_NAME_COLUMN_RATIO = 0.35;
+const NAME_GAP = 8;
+const VALUE_GAP = 5;
+const MAX_BAR_STEP = 56;
+
 export class BarRaceChart extends BaseSeries {
   private keyframes: RaceKeyframe[] = [];
   private currentFrameIndex = 0;
   private colorMap = new Map<string, string>();
+  /** Width reserved left of the bars for the names, shared by every frame so bars never shift sideways. */
+  private nameColumnWidth = 0;
+  private valueColumnWidth = 0;
+  private maxEntries = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private playing = false;
 
@@ -65,7 +75,9 @@ export class BarRaceChart extends BaseSeries {
     ) as RaceKeyframe[];
 
     const allNames = new Set<string>();
+    this.maxEntries = 0;
     for (const frame of this.keyframes) {
+      this.maxEntries = Math.max(this.maxEntries, frame.values.length);
       for (const entry of frame.values) {
         allNames.add(entry.name);
       }
@@ -90,14 +102,13 @@ export class BarRaceChart extends BaseSeries {
     const cfg = this.config as any;
     const controlsHeight = 40;
     const topMargin = 30;
+    const textColor = this.autoLabelColor();
+
+    this.measureColumns();
 
     this.axisGroup = this.group.append('g')
       .attr('class', 'katucharts-race-axis')
-      .attr('transform', `translate(0,${topMargin})`);
-
-    this.barsGroup = this.group.append('g')
-      .attr('class', 'katucharts-race-bars')
-      .attr('transform', `translate(0,${topMargin + 5})`);
+      .attr('transform', `translate(${this.nameColumnWidth},${topMargin})`);
 
     this.tickerText = this.group.append('text')
       .attr('class', 'katucharts-race-ticker')
@@ -106,8 +117,13 @@ export class BarRaceChart extends BaseSeries {
       .attr('text-anchor', 'end')
       .attr('font-size', cfg.tickerFontSize || '48px')
       .attr('font-weight', 'bold')
-      .attr('fill', cfg.tickerColor || '#ddd')
+      .attr('fill', cfg.tickerColor || textColor)
+      .attr('fill-opacity', cfg.tickerColor ? 1 : 0.15)
       .style('pointer-events', 'none');
+
+    this.barsGroup = this.group.append('g')
+      .attr('class', 'katucharts-race-bars')
+      .attr('transform', `translate(${this.nameColumnWidth},${topMargin + 5})`);
 
     this.renderControls();
 
@@ -117,6 +133,27 @@ export class BarRaceChart extends BaseSeries {
     if (cfg.autoPlay !== false) {
       this.play();
     }
+  }
+
+  /**
+   * Names sit in their own column left of the bars: inside a bar they are cut
+   * off (or hidden) as soon as the bar gets shorter than its name.
+   */
+  private measureColumns(): void {
+    const fontPx = parseFontSizePx(DEFAULT_CHART_TEXT_SIZE);
+    let nameWidth = 0;
+    let valueWidth = 0;
+    for (const name of this.colorMap.keys()) {
+      nameWidth = Math.max(nameWidth, measureTextWidth(String(name), fontPx, 'bold'));
+    }
+    for (const frame of this.keyframes) {
+      for (const { value } of frame.values) {
+        if (Number.isFinite(value)) valueWidth = Math.max(valueWidth, measureTextWidth(value.toLocaleString(), fontPx, 'bold'));
+      }
+    }
+    const maxColumn = this.context.plotArea.width * MAX_NAME_COLUMN_RATIO;
+    this.nameColumnWidth = Math.ceil(Math.min(nameWidth + NAME_GAP, maxColumn));
+    this.valueColumnWidth = Math.ceil(valueWidth + VALUE_GAP);
   }
 
   private renderControls(): void {
@@ -164,7 +201,7 @@ export class BarRaceChart extends BaseSeries {
 
     this.rangeLabel = document.createElement('span');
     this.rangeLabel.style.cssText =
-      'font-size:11px;color:#666;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;' +
+      `font-size:11px;opacity:0.7;color:${this.autoLabelColor()};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;` +
       'min-width:30px;text-align:right;flex-shrink:0;';
     this.rangeLabel.textContent = this.keyframes[0]?.date || '';
 
@@ -223,13 +260,16 @@ export class BarRaceChart extends BaseSeries {
     const rawMax = visible.length > 0 ? visible[0].value : 1;
     const maxValue = rawMax > 0 ? rawMax : 1;
     this.valueScale = scaleLinear<number, number>()
-      .domain([0, maxValue * 1.1])
-      .range([0, plotArea.width - 80]);
+      .domain([0, maxValue])
+      .range([0, Math.max(0, plotArea.width - this.nameColumnWidth - this.valueColumnWidth)]);
 
     this.renderAxis(dur);
 
-    const barHeight = (availableHeight / barsToShow) * (1 - barPadding);
-    const barStep = availableHeight / barsToShow;
+    const slots = Math.max(1, Math.min(barsToShow, this.maxEntries));
+    const barStep = Math.max(0, Math.min(availableHeight / slots, MAX_BAR_STEP));
+    const barHeight = barStep * (1 - barPadding);
+    const textColor = this.autoLabelColor();
+    const fontPx = parseFontSizePx(DEFAULT_CHART_TEXT_SIZE);
 
     const keyFn = (d: RaceEntry) => d.name;
 
@@ -251,25 +291,27 @@ export class BarRaceChart extends BaseSeries {
 
     entering.append('text')
       .attr('class', 'katucharts-race-label')
-      .attr('x', 6)
+      .attr('x', -NAME_GAP)
       .attr('y', barHeight / 2)
       .attr('dy', '0.35em')
-      .attr('fill', '#fff')
+      .attr('text-anchor', 'end')
+      .attr('fill', textColor)
       .attr('font-weight', 'bold')
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
-      .style('pointer-events', 'none')
+      .text((d: RaceEntry) => fitTextToWidth(String(d.name), this.nameColumnWidth - NAME_GAP, fontPx, 'bold'))
+      .append('title')
       .text((d: RaceEntry) => d.name);
 
     entering.append('text')
       .attr('class', 'katucharts-race-value')
       .attr('y', barHeight / 2)
       .attr('dy', '0.35em')
-      .attr('fill', DEFAULT_CHART_TEXT_COLOR)
+      .attr('fill', textColor)
       .attr('font-weight', 'bold')
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
       .style('pointer-events', 'none')
       .attr('data-value', (d: RaceEntry) => d.value)
-      .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + 5)
+      .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + VALUE_GAP)
       .text((d: RaceEntry) => d.value.toLocaleString());
 
     const merged = entering.merge(bars);
@@ -286,7 +328,7 @@ export class BarRaceChart extends BaseSeries {
 
       merged.select('.katucharts-race-value')
         .transition().duration(dur).ease(easeLinear)
-        .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + 5)
+        .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + VALUE_GAP)
         .tween('text', function(d: RaceEntry) {
           const node = this as SVGTextElement;
           const prev = parseFloat(node.getAttribute('data-value') || '0');
@@ -307,15 +349,10 @@ export class BarRaceChart extends BaseSeries {
         .attr('fill', (d: RaceEntry) => this.colorMap.get(d.name) || '#999');
 
       merged.select('.katucharts-race-value')
-        .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + 5)
+        .attr('x', (d: RaceEntry) => Math.max(0, this.valueScale(d.value)) + VALUE_GAP)
         .attr('data-value', (d: RaceEntry) => d.value)
         .text((d: RaceEntry) => d.value.toLocaleString());
     }
-
-    merged.select('.katucharts-race-label')
-      .style('display', (d: RaceEntry) =>
-        this.valueScale(d.value) < 50 ? 'none' : ''
-      );
 
     const exiting = bars.exit();
     if (dur > 0) {
@@ -335,7 +372,7 @@ export class BarRaceChart extends BaseSeries {
 
   private renderAxis(transitionDuration: number): void {
     const axis = axisTop(this.valueScale)
-      .ticks(5)
+      .ticks(Math.max(2, Math.min(5, Math.floor(this.valueScale.range()[1] / 70))))
       .tickSize(-this.context.plotArea.height + 110)
       .tickFormat((d) => {
         const n = d as number;
@@ -353,10 +390,11 @@ export class BarRaceChart extends BaseSeries {
 
     this.axisGroup.select('.domain').remove();
     this.axisGroup.selectAll('.tick line')
-      .attr('stroke', '#e0e0e0')
+      .attr('stroke', this.autoLabelColor())
+      .attr('stroke-opacity', 0.15)
       .attr('stroke-dasharray', '2,2');
     this.axisGroup.selectAll('.tick text')
-      .attr('fill', DEFAULT_CHART_TEXT_COLOR)
+      .attr('fill', this.autoLabelColor())
       .attr('font-size', DEFAULT_CHART_TEXT_SIZE);
   }
 
@@ -383,7 +421,7 @@ export class BarRaceChart extends BaseSeries {
           index: 0,
           series: self,
           event,
-          plotX: self.valueScale(d.value),
+          plotX: self.nameColumnWidth + self.valueScale(d.value),
           plotY: 0,
         });
       })
