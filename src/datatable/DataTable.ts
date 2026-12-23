@@ -362,7 +362,9 @@ export class DataTable implements TableHost {
   private initColumns(data: any[], keepState = false): void {
     const previous = keepState ? this.columns : [];
     const userCols = this.options.columns;
-    const colDefs = (userCols && userCols.length > 0) ? userCols : inferColumnsFromData(data);
+    const colDefs = (userCols && userCols.length > 0)
+      ? userCols
+      : inferColumnsFromData(data, this.dataSource.hasArrayRows());
     const containerWidth = this.rootEl.clientWidth || 800;
     const reservedWidth = this.hasSelectionCheckbox() ? 44 : 0;
     this.columns = normalizeColumns(colDefs, containerWidth, data, reservedWidth);

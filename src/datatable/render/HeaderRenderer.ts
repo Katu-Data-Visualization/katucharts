@@ -134,11 +134,18 @@ export class HeaderRenderer {
 
       if (sortable) {
         th.classList.add('is-sortable');
+        th.tabIndex = 0;
         th.addEventListener('click', (e) => {
           if (this.resizing) return;
           const t = e.target as HTMLElement;
           if (t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
           this.events.emit('header:sort', { field: col.field, shiftKey: e.shiftKey });
+        });
+        th.addEventListener('keydown', (e) => {
+          if (e.target !== th || e.ctrlKey || e.altKey || e.metaKey) return;
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          if (!e.repeat) this.events.emit('header:sort', { field: col.field, shiftKey: e.shiftKey });
         });
       }
     }

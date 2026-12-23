@@ -184,6 +184,7 @@ const STYLE_SHEET = `
 }
 .katucharts-dt-th.is-sortable { cursor: pointer; }
 .katucharts-dt-th.is-sortable:hover { color: var(--kdt-fg); }
+.katucharts-dt-th.is-sortable:focus-visible { color: var(--kdt-fg); outline-offset: -2px; }
 .katucharts-dt-th-inner { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
 .katucharts-dt-th-custom { display: block; width: 100%; }
 .katucharts-dt-th[data-align="right"] { text-align: right; }

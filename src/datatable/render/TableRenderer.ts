@@ -179,6 +179,19 @@ export class TableRenderer {
       this.events.emit('scroll', { scrollTop: scroller.scrollTop, scrollLeft: scroller.scrollLeft });
     });
 
+    /**
+     * The browser scrolls the header to a focused cell that was out of view,
+     * before or after the event; the body follows once that has happened. A body
+     * with a vertical scrollbar reaches a little further than the header.
+     */
+    const header = this.headerScrollContainer;
+    header.addEventListener('focusin', () => {
+      requestAnimationFrame(() => {
+        const aligned = Math.min(scroller.scrollLeft, header.scrollWidth - header.clientWidth);
+        if (Math.abs(header.scrollLeft - aligned) > 1) scroller.scrollLeft = header.scrollLeft;
+      });
+    });
+
     if (virtual) {
       scroller.addEventListener('scroll', throttle(() => {
         if (this.bodyScrollContainer !== scroller) return;
