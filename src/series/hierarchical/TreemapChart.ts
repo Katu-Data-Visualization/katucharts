@@ -134,11 +134,15 @@ export class TreemapChart extends BaseSeries {
     };
     renderNode.sort(sortFn);
 
+    /** The layout needs its root at depth 0, which a node drilled into is not. */
+    const rootDepth = renderNode.depth;
+    renderNode.each((node: any) => { node.depth -= rootDepth; });
     treemap()
       .size([plotArea.width, plotArea.height])
       .tile(resolvedTile)
       .padding(1)
       (renderNode);
+    renderNode.each((node: any) => { node.depth += rootDepth; });
 
     const leaves = (allowTraversing && !interactByLeaf)
       ? (renderNode.children || renderNode.leaves())
@@ -321,7 +325,7 @@ export class TreemapChart extends BaseSeries {
 
       if (!isLast) {
         crumb.on('click', () => {
-          this.currentRoot = n === root ? null : n;
+          this.currentRoot = n.parent ? n : null;
           this.group.selectAll('*').remove();
           this.render();
         });
