@@ -1,17 +1,22 @@
 /**
- * Data processing pipeline: search → filter → group → sort → aggregate → paginate → virtual window.
+ * Data processing pipeline: search → filter → sort → group → aggregate → paginate → virtual window.
+ *
+ * Every row travels with its index in the source data, so a displayed row can
+ * always be traced back to the record it came from.
  */
 
 import type {
-  InternalColumnDef, ProcessedRow, ProcessedResult, SortDirection,
-  SortState, GroupInfo, GroupingOptions, TreeDataOptions,
+  InternalColumnDef, ProcessedRow, ProcessedResult,
+  SortState, GroupInfo, TreeDataOptions,
 } from '../../types/datatable-options';
-import { resolveCellValue } from '../columns/ColumnDef';
+import { findColumn, resolveCellValue } from '../columns/ColumnDef';
 import { arrayMin, arrayMax } from '../../utils/math';
+import { compareValues, createDateCompare } from './compare';
+import { isDateOnly, toDate } from './dates';
 
-type DirtyStage = 'search' | 'filter' | 'group' | 'sort' | 'aggregate' | 'paginate' | 'window';
+type DirtyStage = 'search' | 'filter' | 'sort' | 'group' | 'aggregate' | 'paginate' | 'window';
 
-const STAGE_ORDER: DirtyStage[] = ['search', 'filter', 'group', 'sort', 'aggregate', 'paginate', 'window'];
+const STAGE_ORDER: DirtyStage[] = ['search', 'filter', 'sort', 'group', 'aggregate', 'paginate', 'window'];
 
 export interface ProcessorState {
   search: string;
@@ -20,16 +25,29 @@ export interface ProcessorState {
   filters: Record<string, any>;
   sort: SortState[];
   groupBy: string[];
-  groupExpanded: Map<string, boolean>;
+  isGroupExpanded: (key: string) => boolean;
   page: number;
   pageSize: number;
   paginationEnabled: boolean;
-  scrollTop: number;
-  viewportHeight: number;
-  virtualEnabled: boolean;
-  virtualRowHeight: number;
-  virtualOverscan: number;
+  /** Rows the server already searched, filtered, sorted and paged; `total` counts all its matches. */
+  server?: { total: number };
+  /** Set when scrolling virtually: picks the slice of display rows to render. */
+  virtualRange?: (rows: ProcessedRow[]) => [start: number, end: number];
   treeData?: TreeDataOptions;
+  isNodeExpanded: (record: any) => boolean;
+  isDetailOpen: (record: any) => boolean;
+}
+
+/** A source record and its index in the raw data. */
+interface RowItem {
+  data: any;
+  index: number;
+}
+
+type ItemComparator = (a: RowItem, b: RowItem) => number;
+
+export function groupKey(column: string, value: any): string {
+  return `${column}:${value}`;
 }
 
 export class DataProcessor {
@@ -37,12 +55,7 @@ export class DataProcessor {
   private dirtyFrom: number = 0;
 
   invalidate(fromStage: DirtyStage): void {
-    const idx = STAGE_ORDER.indexOf(fromStage);
-    if (idx >= 0 && idx < this.dirtyFrom) {
-      this.dirtyFrom = idx;
-    } else if (idx >= 0) {
-      this.dirtyFrom = Math.min(this.dirtyFrom, idx);
-    }
+    this.dirtyFrom = Math.min(this.dirtyFrom, STAGE_ORDER.indexOf(fromStage));
   }
 
   invalidateAll(): void {
@@ -55,82 +68,106 @@ export class DataProcessor {
     columns: InternalColumnDef[],
     state: ProcessorState
   ): ProcessedResult {
-    let data = rawData;
+    const searched: RowItem[] = this.stage('search', () => {
+      const items = rawData.map((data, index) => ({ data, index }));
+      return state.server ? items : this.applySearch(items, columns, state);
+    });
+    const filtered: RowItem[] = this.stage('filter', () =>
+      state.server ? searched : this.applyFilters(searched, columns, state));
 
-    if (this.shouldRun('search')) {
-      data = this.applySearch(data, columns, state);
-      this.caches.set('search', data);
-    } else {
-      data = this.caches.get('search') ?? data;
-    }
+    const comparator = this.createComparator(columns, state);
+    const sorted: RowItem[] = this.stage('sort', () =>
+      comparator ? [...filtered].sort(comparator) : filtered);
 
-    if (this.shouldRun('filter')) {
-      data = this.applyFilters(data, columns, state);
-      this.caches.set('filter', data);
-    } else {
-      data = this.caches.get('filter') ?? data;
-    }
+    const rows: ProcessedRow[] = this.stage('group', () => {
+      if (state.treeData?.enabled) return this.flattenTree(sorted, state, comparator);
+      if (state.groupBy.length > 0) return this.applyGrouping(sorted, columns, state);
+      return sorted.map((item, i) => this.makeDataRow(item, i, state));
+    });
 
-    const totalFiltered = data.length;
+    const { aggregates, groups, pageableRows } = this.stage('aggregate', () => ({
+      aggregates: this.computeAggregates(filtered.map(item => item.data), columns),
+      groups: this.extractGroups(rows),
+      pageableRows: rows.reduce((n, row) => n + (this.isPageable(row) ? 1 : 0), 0),
+    }));
 
-    let rows: ProcessedRow[];
+    const totalFiltered = state.server ? state.server.total : filtered.length;
+    const total = state.server ? state.server.total : pageableRows;
 
-    if (this.shouldRun('group') || this.shouldRun('sort')) {
-      if (state.treeData?.enabled) {
-        rows = this.flattenTree(data, state.treeData);
-      } else if (state.groupBy.length > 0) {
-        rows = this.applyGrouping(data, state);
-      } else {
-        rows = data.map((d, i) => this.makeDataRow(d, i));
-      }
-
-      rows = this.applySorting(rows, columns, state);
-      this.caches.set('sort', rows);
-    } else {
-      rows = this.caches.get('sort') ?? data.map((d, i) => this.makeDataRow(d, i));
-    }
-
-    const aggregates = this.computeAggregates(data, columns);
-
-    const groups = this.extractGroups(rows);
-
-    let pageRows: ProcessedRow[];
     let page = state.page;
-    let totalPages = 1;
+    let start = 0;
+    let visible = rows;
 
-    if (state.paginationEnabled && !state.virtualEnabled) {
-      totalPages = Math.max(1, Math.ceil(totalFiltered / state.pageSize));
-      if (page > totalPages) page = totalPages;
-      const start = (page - 1) * state.pageSize;
-      pageRows = this.applyPagination(rows, start, state.pageSize);
-    } else if (state.virtualEnabled) {
-      pageRows = this.applyVirtualWindow(rows, state);
-    } else {
-      pageRows = rows;
+    if (state.virtualRange) {
+      const [from, to] = state.virtualRange(rows);
+      start = from;
+      visible = rows.slice(from, to);
+    } else if (state.paginationEnabled) {
+      // A server total of 0 may only mean that no response has arrived yet.
+      if (!state.server || total > 0) page = Math.max(1, Math.min(page, Math.ceil(total / state.pageSize)));
+      if (!state.server) visible = this.applyPagination(rows, (page - 1) * state.pageSize, state.pageSize);
     }
 
     this.dirtyFrom = STAGE_ORDER.length;
 
     return {
-      rows: pageRows,
+      rows: visible,
       totalFiltered,
       totalAll: rawData.length,
       aggregates,
       groups,
+      pageableRows: total,
+      page,
+      startIndex: start,
     };
   }
 
-  private shouldRun(stage: DirtyStage): boolean {
-    return STAGE_ORDER.indexOf(stage) >= this.dirtyFrom;
+  /** Every display row of the last run, across all pages and outside the virtual window. */
+  getDisplayRows(): ProcessedRow[] {
+    return this.caches.get('group') ?? [];
+  }
+
+  /**
+   * Every record that passed the search and the filters in display order,
+   * including those inside collapsed groups and tree nodes.
+   */
+  getFilteredRecords(columns: InternalColumnDef[], state: ProcessorState): any[] {
+    const sorted: RowItem[] = this.caches.get('sort') ?? [];
+
+    if (state.treeData?.enabled) {
+      const childrenField = state.treeData.childrenField ?? 'children';
+      const comparator = this.createComparator(columns, state);
+      const records: any[] = [];
+      const visit = (items: RowItem[]) => {
+        for (const { data } of items) {
+          records.push(data);
+          visit(this.childItems(data, childrenField, comparator));
+        }
+      };
+      visit(sorted);
+      return records;
+    }
+
+    if (state.groupBy.length > 0) {
+      return this.bucketByGroup(sorted, columns, state).flatMap(([, items]) => items.map(item => item.data));
+    }
+    return sorted.map(item => item.data);
+  }
+
+  private stage<T>(name: DirtyStage, run: () => T): T {
+    if (STAGE_ORDER.indexOf(name) >= this.dirtyFrom || !this.caches.has(name)) {
+      this.caches.set(name, run());
+    }
+    return this.caches.get(name);
   }
 
   private applySearch(
-    data: any[],
+    items: RowItem[],
     columns: InternalColumnDef[],
     state: ProcessorState
-  ): any[] {
+  ): RowItem[] {
     const query = state.search.trim();
-    if (!query) return data;
+    if (!query) return items;
 
     const searchCols = state.searchColumns
       ? columns.filter(c => state.searchColumns!.includes(c.field))
@@ -138,9 +175,9 @@ export class DataProcessor {
 
     const normalizedQuery = state.caseSensitive ? query : query.toLowerCase();
 
-    return data.filter(row => {
+    return items.filter(({ data }) => {
       for (const col of searchCols) {
-        const val = resolveCellValue(row, col);
+        const val = resolveCellValue(data, col);
         if (val == null) continue;
         const str = state.caseSensitive ? String(val) : String(val).toLowerCase();
         if (str.includes(normalizedQuery)) return true;
@@ -150,27 +187,28 @@ export class DataProcessor {
   }
 
   private applyFilters(
-    data: any[],
+    items: RowItem[],
     columns: InternalColumnDef[],
     state: ProcessorState
-  ): any[] {
-    const activeFilters = Object.entries(state.filters).filter(([_, v]) => v != null && v !== '');
-    if (!activeFilters.length) return data;
+  ): RowItem[] {
+    const activeFilters = Object.entries(state.filters)
+      .filter(([_, v]) => v != null && v !== '')
+      .map(([field, value]) => ({ field, value, col: findColumn(columns, field) }));
+    if (!activeFilters.length) return items;
 
-    return data.filter(row => {
-      for (const [field, filterVal] of activeFilters) {
-        const col = columns.find(c => c.field === field);
+    return items.filter(({ data }) => {
+      for (const { field, value: filterVal, col } of activeFilters) {
         if (!col) continue;
 
         /**
          * A custom filterFn takes precedence.
          */
         if (col.filterFn) {
-          if (!col.filterFn(row, field, filterVal)) return false;
+          if (!col.filterFn(data, field, filterVal)) return false;
           continue;
         }
 
-        const val = resolveCellValue(row, col);
+        const val = resolveCellValue(data, col);
         if (!this.matchesFilter(val, filterVal, col)) return false;
       }
       return true;
@@ -189,16 +227,17 @@ export class DataProcessor {
         return sv.includes(String(filterVal).toLowerCase());
       }
 
-      case 'number': {
-        const num = Number(value);
+      case 'number':
+      case 'numberrange': {
+        const isRange = typeof filterVal === 'object';
+        const min = isRange && !this.isBlank(filterVal.min) ? Number(filterVal.min) : null;
+        const max = isRange && !this.isBlank(filterVal.max) ? Number(filterVal.max) : null;
+        if (isRange && min === null && max === null) return true;
+
+        const num = this.isBlank(value) ? NaN : Number(value);
         if (isNaN(num)) return false;
-        if (typeof filterVal === 'object' && filterVal !== null) {
-          const { min, max } = filterVal;
-          if (min != null && num < Number(min)) return false;
-          if (max != null && num > Number(max)) return false;
-          return true;
-        }
-        return num === Number(filterVal);
+        if (!isRange) return num === Number(filterVal);
+        return (min === null || num >= min) && (max === null || num <= max);
       }
 
       case 'boolean': {
@@ -223,29 +262,33 @@ export class DataProcessor {
 
       case 'date':
       case 'daterange': {
-        const d = new Date(value).getTime();
-        if (isNaN(d)) return false;
-        if (typeof filterVal === 'object' && filterVal !== null) {
-          const { from, to } = filterVal;
-          if (from && d < new Date(from).getTime()) return false;
-          if (to && d > new Date(to).getTime()) return false;
-          return true;
-        }
-        return new Date(value).toDateString() === new Date(filterVal).toDateString();
-      }
+        const isRange = typeof filterVal === 'object' && !(filterVal instanceof Date);
+        if (isRange && !filterVal.from && !filterVal.to) return true;
 
-      case 'numberrange': {
-        const n = Number(value);
-        if (isNaN(n)) return false;
-        const { min, max } = filterVal;
-        if (min != null && n < Number(min)) return false;
-        if (max != null && n > Number(max)) return false;
+        const date = toDate(value);
+        const time = date.getTime();
+        if (isNaN(time)) return false;
+        if (!isRange) return date.toDateString() === toDate(filterVal).toDateString();
+
+        const { from, to } = filterVal;
+        if (from && time < toDate(from).getTime()) return false;
+        if (to && time > (isDateOnly(to) ? this.endOfDay(to) : toDate(to).getTime())) return false;
         return true;
       }
 
       default:
         return true;
     }
+  }
+
+  private isBlank(value: any): boolean {
+    return value == null || (typeof value === 'string' && value.trim() === '');
+  }
+
+  /** Last millisecond of a calendar day, so a "to" bound includes that day. */
+  private endOfDay(value: any): number {
+    const date = toDate(value);
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() - 1;
   }
 
   private inferFilterType(col: InternalColumnDef): string {
@@ -257,172 +300,155 @@ export class DataProcessor {
     }
   }
 
-  private applySorting(
-    rows: ProcessedRow[],
-    columns: InternalColumnDef[],
-    state: ProcessorState
-  ): ProcessedRow[] {
-    if (!state.sort.length) return rows;
+  private createComparator(columns: InternalColumnDef[], state: ProcessorState): ItemComparator | null {
+    if (state.server) return null;
+    const keys = state.sort.filter(s => s.direction).map(({ column, direction }) => {
+      const col = findColumn(columns, column);
+      const type = col?._untyped ? undefined : col?.type;
+      return {
+        multiplier: direction === 'asc' ? 1 : -1,
+        read: (row: any) => (col ? resolveCellValue(row, col) : row[column]),
+        compare: col?.comparator
+          ?? (type === 'date' ? createDateCompare() : (a: any, b: any) => compareValues(a, b, type)),
+      };
+    });
+    if (!keys.length) return null;
 
-    const dataRows = rows.filter(r => r._type === 'data');
-    const nonDataRows = rows.filter(r => r._type !== 'data');
-
-    dataRows.sort((a, b) => {
-      for (const { column, direction } of state.sort) {
-        if (!direction) continue;
-        const col = columns.find(c => c.field === column);
-        const multiplier = direction === 'asc' ? 1 : -1;
-        const valA = col ? resolveCellValue(a._data, col) : a._data[column];
-        const valB = col ? resolveCellValue(b._data, col) : b._data[column];
-
-        let cmp: number;
-        if (col?.comparator) {
-          cmp = col.comparator(valA, valB);
-        } else {
-          cmp = this.defaultCompare(valA, valB, col?.type);
-        }
-
-        if (cmp !== 0) return cmp * multiplier;
+    return (a, b) => {
+      for (const { multiplier, read, compare } of keys) {
+        const cmp = compare(read(a.data), read(b.data));
+        if (cmp) return cmp * multiplier;
       }
       return 0;
-    });
-
-    if (nonDataRows.length === 0) return dataRows;
-    return this.reinterlaceGrouped(dataRows, nonDataRows, state);
+    };
   }
 
-  private defaultCompare(a: any, b: any, type?: string): number {
-    if (a == null && b == null) return 0;
-    if (a == null) return -1;
-    if (b == null) return 1;
-
-    switch (type) {
-      case 'number': return Number(a) - Number(b);
-      case 'date': return new Date(a).getTime() - new Date(b).getTime();
-      case 'boolean': return (a === b) ? 0 : a ? -1 : 1;
-      default: return String(a).localeCompare(String(b));
-    }
-  }
-
-  private reinterlaceGrouped(
-    dataRows: ProcessedRow[],
-    groupRows: ProcessedRow[],
-    _state: ProcessorState
-  ): ProcessedRow[] {
-    if (groupRows.length === 0) return dataRows;
-
-    const result: ProcessedRow[] = [];
-    const groupMap = new Map<string, ProcessedRow>();
-
-    for (const gr of groupRows) {
-      if (gr._type === 'group-header') {
-        const key = `${gr._groupColumn}:${gr._groupValue}`;
-        groupMap.set(key, gr);
-      }
-    }
-
-    let currentGroup: string | null = null;
-    for (const dr of dataRows) {
-      for (const [key, gr] of groupMap) {
-        const [col] = key.split(':');
-        const val = dr._data[col];
-        const newKey = `${col}:${val}`;
-        if (newKey !== currentGroup && groupMap.has(newKey)) {
-          result.push(groupMap.get(newKey)!);
-          currentGroup = newKey;
-        }
-      }
-      result.push(dr);
-    }
-
-    return result;
-  }
-
-  private applyGrouping(data: any[], state: ProcessorState): ProcessedRow[] {
+  /**
+   * Split sorted rows into groups. Groups keep the order they have in the source
+   * data, unless the table is sorted by the grouping column itself.
+   */
+  private bucketByGroup(
+    items: RowItem[],
+    columns: InternalColumnDef[],
+    state: ProcessorState
+  ): Array<[value: any, items: RowItem[]]> {
     const groupCol = state.groupBy[0];
-    if (!groupCol) return data.map((d, i) => this.makeDataRow(d, i));
+    const col = findColumn(columns, groupCol);
+    const buckets = new Map<any, { value: any; items: RowItem[]; first: number }>();
 
-    const groups = new Map<any, any[]>();
-    for (const row of data) {
-      const val = row[groupCol];
-      if (!groups.has(val)) groups.set(val, []);
-      groups.get(val)!.push(row);
+    for (const item of items) {
+      const value = col ? resolveCellValue(item.data, col) : item.data[groupCol];
+      const id = value instanceof Date ? value.getTime() : value;
+      let bucket = buckets.get(id);
+      if (!bucket) buckets.set(id, bucket = { value, items: [], first: item.index });
+      bucket.items.push(item);
+      bucket.first = Math.min(bucket.first, item.index);
     }
 
-    const rows: ProcessedRow[] = [];
-    let idx = 0;
+    const groups = [...buckets.values()];
+    const sortsGroups = state.sort.some(s => s.direction && findColumn(columns, s.column) === col && col);
+    if (!sortsGroups) groups.sort((a, b) => a.first - b.first);
+    return groups.map(g => [g.value, g.items]);
+  }
 
-    for (const [value, groupData] of groups) {
-      const key = `${groupCol}:${value}`;
-      const expanded = state.groupExpanded.has(key)
-        ? state.groupExpanded.get(key)!
-        : true;
+  private applyGrouping(items: RowItem[], columns: InternalColumnDef[], state: ProcessorState): ProcessedRow[] {
+    const groupCol = state.groupBy[0];
+    const rows: ProcessedRow[] = [];
+
+    for (const [value, groupItems] of this.bucketByGroup(items, columns, state)) {
+      const expanded = state.isGroupExpanded(groupKey(groupCol, value));
 
       rows.push({
         _type: 'group-header',
-        _index: idx++,
+        _index: rows.length,
         _originalIndex: -1,
         _data: {},
         _depth: 0,
         _groupValue: value,
         _groupColumn: groupCol,
-        _groupCount: groupData.length,
+        _groupCount: groupItems.length,
         _expanded: expanded,
         _visible: true,
       });
 
       if (expanded) {
-        for (const row of groupData) {
-          rows.push(this.makeDataRow(row, idx++));
-        }
+        for (const item of groupItems) rows.push(this.makeDataRow(item, rows.length, state));
       }
     }
 
     return rows;
   }
 
-  private flattenTree(data: any[], treeOpts: TreeDataOptions): ProcessedRow[] {
-    const childrenField = treeOpts.childrenField ?? 'children';
+  private childItems(record: any, childrenField: string, comparator: ItemComparator | null): RowItem[] {
+    const children = record[childrenField];
+    if (!Array.isArray(children)) return [];
+    const items = children.map((data, index) => ({ data, index }));
+    return comparator ? items.sort(comparator) : items;
+  }
+
+  private flattenTree(
+    roots: RowItem[],
+    state: ProcessorState,
+    comparator: ItemComparator | null
+  ): ProcessedRow[] {
+    const childrenField = state.treeData!.childrenField ?? 'children';
     const rows: ProcessedRow[] = [];
-    let idx = 0;
 
-    const flatten = (items: any[], depth: number, parentKey: string) => {
+    const flatten = (items: RowItem[], depth: number, parentKey: string) => {
       for (const item of items) {
-        const children = item[childrenField];
+        const children = item.data[childrenField];
         const hasChildren = Array.isArray(children) && children.length > 0;
-        const expanded = treeOpts.expandAll !== false;
+        const expanded = hasChildren && state.isNodeExpanded(item.data);
+        const key = parentKey ? `${parentKey}.${item.index}` : String(item.index);
 
-        const row: ProcessedRow = {
-          _type: 'data',
-          _index: idx++,
-          _originalIndex: idx - 1,
-          _data: item,
+        rows.push({
+          ...this.makeDataRow(item, rows.length, state),
+          _originalIndex: depth === 0 ? item.index : -1,
+          _rowId: key,
           _depth: depth,
           _expanded: hasChildren ? expanded : undefined,
-          _visible: true,
           _parentKey: parentKey,
-        };
-        rows.push(row);
+        });
 
-        if (hasChildren && expanded) {
-          flatten(children, depth + 1, `${parentKey}:${idx - 1}`);
-        }
+        if (expanded) flatten(this.childItems(item.data, childrenField, comparator), depth + 1, key);
       }
     };
 
-    flatten(data, 0, '');
+    flatten(roots, 0, '');
     return rows;
   }
 
-  private applyPagination(rows: ProcessedRow[], start: number, pageSize: number): ProcessedRow[] {
-    return rows.slice(start, start + pageSize);
+  /**
+   * Whether a display row takes one of the page's slots. The header of an open
+   * group is free, since its rows already count; a collapsed one stands for them.
+   */
+  private isPageable(row: ProcessedRow): boolean {
+    return row._type === 'data' || (row._type === 'group-header' && !row._expanded);
   }
 
-  private applyVirtualWindow(rows: ProcessedRow[], state: ProcessorState): ProcessedRow[] {
-    const { scrollTop, viewportHeight, virtualRowHeight, virtualOverscan } = state;
-    const startIdx = Math.max(0, Math.floor(scrollTop / virtualRowHeight) - virtualOverscan);
-    const visibleCount = Math.ceil(viewportHeight / virtualRowHeight) + virtualOverscan * 2;
-    return rows.slice(startIdx, startIdx + visibleCount);
+  /** Slice one page, repeating the header of a group that continues from the page before. */
+  private applyPagination(rows: ProcessedRow[], start: number, pageSize: number): ProcessedRow[] {
+    if (!rows.some(row => row._type === 'group-header')) return rows.slice(start, start + pageSize);
+
+    const page: ProcessedRow[] = [];
+    let header: ProcessedRow | null = null;
+    let slot = 0;
+
+    for (const row of rows) {
+      if (!this.isPageable(row)) {
+        header = row;
+        continue;
+      }
+      if (slot >= start + pageSize) break;
+      if (row._type === 'group-header') header = null;
+      if (slot >= start) {
+        if (header) page.push(header);
+        header = null;
+        page.push(row);
+      }
+      slot++;
+    }
+    return page;
   }
 
   private computeAggregates(
@@ -484,13 +510,14 @@ export class DataProcessor {
     return groups;
   }
 
-  private makeDataRow(data: any, index: number): ProcessedRow {
+  private makeDataRow({ data, index }: RowItem, displayIndex: number, state: ProcessorState): ProcessedRow {
     return {
       _type: 'data',
-      _index: index,
+      _index: displayIndex,
       _originalIndex: index,
       _data: data,
       _depth: 0,
+      _detailOpen: state.isDetailOpen(data),
       _visible: true,
     };
   }

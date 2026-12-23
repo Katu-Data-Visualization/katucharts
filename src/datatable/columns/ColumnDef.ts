@@ -112,6 +112,11 @@ export function resolveCellValue(row: any, col: ColumnDefinition): any {
   return row?.[col.field];
 }
 
+/** Look a column up by its field, or by the id it was declared with. */
+export function findColumn(columns: InternalColumnDef[], ref: string): InternalColumnDef | undefined {
+  return columns.find(c => c.field === ref) ?? columns.find(c => c.id === ref);
+}
+
 /** Per-type sizing: a floor, a sensible default, and a cap so columns size to
  *  their content instead of being stretched to fill the container. */
 const TYPE_WIDTH: Record<string, { min: number; ideal: number; cap: number }> = {
@@ -198,6 +203,7 @@ export function normalizeColumns(
       _index: index,
       _computedWidth: computedWidth,
       _explicitWidth: explicit,
+      _untyped: col.type === undefined,
       _visible: col.visible !== false,
       _sortDirection: null,
       _sortPriority: -1,

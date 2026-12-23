@@ -1,180 +1,125 @@
 /**
  * Row selection state management.
+ *
+ * The selection holds the source records themselves, so it follows a row through
+ * sorting, filtering, paging, insertions and removals.
  */
 
-import type { SelectionMode, ProcessedRow } from '../../types/datatable-options';
+import type { SelectionMode } from '../../types/datatable-options';
 import type { EventBus } from '../../core/EventBus';
 
 export class SelectionManager {
   private mode: SelectionMode;
-  private selectedIndices = new Set<number>();
+  private selected = new Set<any>();
   private events: EventBus;
   private preserveOnFilter: boolean;
-  private lastClickedIndex: number = -1;
+  private getRecords: () => any[];
+  private lastClicked: any = null;
 
-  constructor(mode: SelectionMode, events: EventBus, preserveOnFilter = false) {
+  constructor(mode: SelectionMode, events: EventBus, getRecords: () => any[], preserveOnFilter = false) {
     this.mode = mode;
     this.events = events;
+    this.getRecords = getRecords;
     this.preserveOnFilter = preserveOnFilter;
   }
 
-  handleRowClick(
-    rowIndex: number,
-    row: any,
-    event: MouseEvent
-  ): void {
+  /** `getDisplayed` supplies the records in the order the user sees them, for shift ranges. */
+  handleRowClick(record: any, event: MouseEvent, getDisplayed: () => any[]): void {
     if (this.mode === 'none') return;
 
-    const wasSelected = this.selectedIndices.has(rowIndex);
-    const added: any[] = [];
-    const removed: any[] = [];
+    const wasSelected = this.selected.has(record);
+    const range = this.mode === 'multi' && event.shiftKey ? this.rangeTo(record, getDisplayed()) : null;
+    let next: Set<any>;
 
-    if (this.mode === 'single') {
-      for (const idx of this.selectedIndices) {
-        if (idx !== rowIndex) removed.push(idx);
-      }
-      this.selectedIndices.clear();
-
-      if (!wasSelected) {
-        this.selectedIndices.add(rowIndex);
-        added.push(row);
-      } else {
-        removed.push(row);
-      }
-    } else if (this.mode === 'multi') {
-      if (event.shiftKey && this.lastClickedIndex >= 0) {
-        const start = Math.min(this.lastClickedIndex, rowIndex);
-        const end = Math.max(this.lastClickedIndex, rowIndex);
-        for (let i = start; i <= end; i++) {
-          if (!this.selectedIndices.has(i)) {
-            this.selectedIndices.add(i);
-          }
-        }
-      } else if (event.ctrlKey || event.metaKey) {
-        if (wasSelected) {
-          this.selectedIndices.delete(rowIndex);
-          removed.push(row);
-        } else {
-          this.selectedIndices.add(rowIndex);
-          added.push(row);
-        }
-      } else {
-        for (const idx of this.selectedIndices) {
-          if (idx !== rowIndex) removed.push(idx);
-        }
-        this.selectedIndices.clear();
-        if (!wasSelected) {
-          this.selectedIndices.add(rowIndex);
-          added.push(row);
-        }
-      }
-    }
-
-    this.lastClickedIndex = rowIndex;
-    this.emitChange(added, removed);
-  }
-
-  handleCheckboxToggle(rowIndex: number, row: any, checked: boolean): void {
-    if (checked) {
-      this.selectedIndices.add(rowIndex);
-      this.emitChange([row], []);
+    if (range) {
+      next = new Set([...this.selected, ...range]);
+    } else if (this.mode === 'multi' && (event.ctrlKey || event.metaKey)) {
+      next = new Set(this.selected);
+      if (wasSelected) next.delete(record);
+      else next.add(record);
     } else {
-      this.selectedIndices.delete(rowIndex);
-      this.emitChange([], [row]);
+      next = new Set(wasSelected ? [] : [record]);
     }
+
+    this.lastClicked = record;
+    this.replace(next);
   }
 
-  selectAll(rows: ProcessedRow[]): void {
-    const added: any[] = [];
-    for (const row of rows) {
-      if (row._type === 'data' && !this.selectedIndices.has(row._originalIndex)) {
-        this.selectedIndices.add(row._originalIndex);
-        added.push(row._data);
-      }
-    }
-    if (added.length) this.emitChange(added, []);
+  handleCheckboxToggle(record: any, checked: boolean): void {
+    this.lastClicked = record;
+    if (checked) this.select([record]);
+    else this.deselect([record]);
   }
 
-  deselectAll(): void {
-    const removed = Array.from(this.selectedIndices);
-    this.selectedIndices.clear();
-    if (removed.length) this.emitChange([], removed as any[]);
+  select(records: any[], silent = false): void {
+    if (!records.length) return;
+    this.replace(this.mode === 'single'
+      ? new Set([records[records.length - 1]])
+      : new Set([...this.selected, ...records]), silent);
   }
 
-  selectRow(index: number | number[]): void {
-    const indices = Array.isArray(index) ? index : [index];
-    const added: number[] = [];
-    for (const i of indices) {
-      if (!this.selectedIndices.has(i)) {
-        this.selectedIndices.add(i);
-        added.push(i);
-      }
-    }
-    if (added.length) this.emitChange(added as any[], []);
+  deselect(records: any[], silent = false): void {
+    const next = new Set(this.selected);
+    for (const record of records) next.delete(record);
+    this.replace(next, silent);
   }
 
-  deselectRow(index: number | number[]): void {
-    const indices = Array.isArray(index) ? index : [index];
-    const removed: number[] = [];
-    for (const i of indices) {
-      if (this.selectedIndices.delete(i)) {
-        removed.push(i);
-      }
-    }
-    if (removed.length) this.emitChange([], removed as any[]);
-  }
-
-  isSelected(index: number): boolean {
-    return this.selectedIndices.has(index);
-  }
-
-  getSelectedIndices(): number[] {
-    return Array.from(this.selectedIndices).sort((a, b) => a - b);
-  }
-
-  getSelectedData(allData: any[]): any[] {
-    return this.getSelectedIndices()
-      .filter(i => i >= 0 && i < allData.length)
-      .map(i => allData[i]);
-  }
-
-  getCount(): number {
-    return this.selectedIndices.size;
-  }
-
-  isAllSelected(totalVisible: number): boolean {
-    return totalVisible > 0 && this.selectedIndices.size >= totalVisible;
-  }
-
-  isSomeSelected(): boolean {
-    return this.selectedIndices.size > 0;
+  clear(silent = false): void {
+    this.replace(new Set(), silent);
   }
 
   clearOnFilter(): void {
-    if (!this.preserveOnFilter) {
-      this.selectedIndices.clear();
-    }
+    if (!this.preserveOnFilter) this.clear();
+  }
+
+  isSelected(record: any): boolean {
+    return this.selected.has(record);
+  }
+
+  getSelectedIndices(): number[] {
+    const indices: number[] = [];
+    if (!this.selected.size) return indices;
+    this.getRecords().forEach((record, i) => { if (this.selected.has(record)) indices.push(i); });
+    return indices;
+  }
+
+  getCount(): number {
+    return this.selected.size;
+  }
+
+  setPreserveOnFilter(preserve: boolean): void {
+    this.preserveOnFilter = preserve;
   }
 
   setMode(mode: SelectionMode): void {
+    if (mode === this.mode) return;
     this.mode = mode;
-    if (mode === 'none') this.selectedIndices.clear();
-    if (mode === 'single' && this.selectedIndices.size > 1) {
-      const first = this.selectedIndices.values().next().value;
-      this.selectedIndices.clear();
-      if (first !== undefined) this.selectedIndices.add(first);
+    if (mode === 'none') this.clear();
+    if (mode === 'single' && this.selected.size > 1) {
+      this.replace(new Set([this.selected.values().next().value]));
     }
   }
 
-  private emitChange(added: any[], removed: any[]): void {
-    this.events.emit('selection:change', {
-      selected: Array.from(this.selectedIndices),
-      added,
-      removed,
-    });
+  private rangeTo(record: any, displayed: any[]): any[] | null {
+    const from = displayed.indexOf(this.lastClicked);
+    const to = displayed.indexOf(record);
+    if (from < 0 || to < 0) return null;
+    return displayed.slice(Math.min(from, to), Math.max(from, to) + 1);
+  }
+
+  private replace(next: Set<any>, silent = false): void {
+    const previous = this.selected;
+    const added = [...next].filter(record => !previous.has(record));
+    const removed = [...previous].filter(record => !next.has(record));
+    if (!added.length && !removed.length) return;
+
+    this.selected = next;
+    if (silent) return;
+    this.events.emit('selection:change', { selected: this.getSelectedIndices(), added, removed });
   }
 
   destroy(): void {
-    this.selectedIndices.clear();
+    this.selected.clear();
+    this.lastClicked = null;
   }
 }
