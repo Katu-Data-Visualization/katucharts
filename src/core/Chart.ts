@@ -1466,9 +1466,11 @@ export class Chart {
         return created;
       }
       left.delete(key);
-      if (GROUP_OPTIONS.some(k => !deepEqual(series.config[k], cfg[k]))) this.structureChanged = true;
       const wasVisible = series.visible;
+      const groupOptions = GROUP_OPTIONS.map(k => series.config[k]);
       series.adoptConfig(cfg);
+      /** Compared once adopted: several types set options of their own (`clip`) on the config they get. */
+      if (GROUP_OPTIONS.some((k, i) => !deepEqual(groupOptions[i], cfg[k]))) this.structureChanged = true;
       if (series.visible !== wasVisible) {
         series['group']?.interrupt().attr('opacity', cfg.opacity ?? 1).style('display', series.visible ? '' : 'none');
       }
