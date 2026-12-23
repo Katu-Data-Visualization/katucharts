@@ -16,7 +16,7 @@ import type { InternalAxisConfig, PlotArea } from '../types/options';
 import { siFormat, numberFormat, getUseUTC, templateFormat, stripHtmlTags } from '../utils/format';
 import { arrayMax, arrayMin, decimalPlaces, multiplesOf } from '../utils/math';
 import { timeTicksByInterval } from './timeTicks';
-import { DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, measureTextWidth, parseFontSizePx, readableTextColor } from '../utils/chartText';
+import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, measureTextWidth, parseFontSizePx, readableTextColor } from '../utils/chartText';
 import { resolveDashArray } from '../utils/dash';
 
 /** Length of the tick marks d3-axis draws, and its gap to the labels. */
@@ -28,6 +28,12 @@ const TITLE_DISTANCE = 45;
 
 /** Smallest value a logarithmic scale is asked to show. */
 const LOG_FLOOR = 1e-300;
+
+/**
+ * Room for labels is reserved from canvas text widths, which differ by a pixel or
+ * so from the drawn ones for pairs such as "We". Less than the 4px edge gap.
+ */
+const LABEL_WIDTH_TOLERANCE = 3;
 
 export type AnyScale = ScaleLinear<number, number> | ScaleLogarithmic<number, number>
   | ScaleTime<number, number> | ScaleBand<number>;
@@ -364,7 +370,7 @@ class BaseAxis {
       let widest = 0;
       for (const tick of this.ticks) {
         const text = String(this.tickLabel(tick) ?? '');
-        if (text) widest = Math.max(widest, measureTextWidth(text, fontPx, String(style.fontWeight ?? 'normal'), style.fontFamily as string));
+        if (text) widest = Math.max(widest, measureTextWidth(text, fontPx, String(style.fontWeight ?? 'normal'), (style.fontFamily as string) || AXIS_FONT_FAMILY));
       }
       if (this.hasCategoryLabels()) {
         widest = Math.min(widest, maxCategoryWidth) + 1;
@@ -602,7 +608,7 @@ class BaseAxis {
     const full = node.textContent || '';
     if (!full) return;
     const fullWidth = node.getComputedTextLength();
-    if (fullWidth <= maxWidth) return;
+    if (fullWidth <= maxWidth + LABEL_WIDTH_TOLERANCE) return;
     let len = Math.max(1, Math.min(full.length, Math.ceil((full.length * maxWidth) / fullWidth)));
     node.textContent = full.slice(0, len).replace(/\s+$/, '') + '…';
     while (len > 1 && node.getComputedTextLength() > maxWidth) {

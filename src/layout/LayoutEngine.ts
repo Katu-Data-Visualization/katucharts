@@ -3,7 +3,7 @@
  */
 
 import type { InternalConfig, PlotArea } from '../types/options';
-import { DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
+import { AXIS_FONT_FAMILY, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, parseFontSizePx, measureTextWidth } from '../utils/chartText';
 import { NO_AXES_TYPES } from '../core/chartTypes';
 import { Legend, LEGEND_MAX_GRID_ROWS } from '../components/Legend';
 import { formatLinearTick, idealTickCount, niceTicks } from '../axis/Axis';
@@ -500,9 +500,10 @@ export class LayoutEngine {
     if (axis.categories && axis.categories.length > 0) {
       const fontSize = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
       const fontWeight = (axis.labels?.style?.fontWeight as string) || 'normal';
+      const fontFamily = (axis.labels?.style?.fontFamily as string) || AXIS_FONT_FAMILY;
       let maxWidth = 0;
       for (const cat of axis.categories) {
-        const w = measureTextWidth(cat, fontSize, fontWeight);
+        const w = measureTextWidth(cat, fontSize, fontWeight, fontFamily);
         if (w > maxWidth) maxWidth = w;
       }
       /**
@@ -545,7 +546,8 @@ export class LayoutEngine {
       if (ticks.length === 0) continue;
       const fontPx = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
       const weight = String(axis.labels?.style?.fontWeight ?? 'normal');
-      const widest = Math.max(...ticks.map(t => measureTextWidth(formatLinearTick(t, ticks), fontPx, weight)));
+      const fontFamily = (axis.labels?.style?.fontFamily as string) || AXIS_FONT_FAMILY;
+      const widest = Math.max(...ticks.map(t => measureTextWidth(formatLinearTick(t, ticks), fontPx, weight, fontFamily)));
       const labels = widest + TICK_LABEL_OFFSET;
       const title = axis.title?.text ? Math.max(45, labels + 10) + 12 : 0;
       space = Math.max(space, labels + 2, title);
@@ -567,6 +569,7 @@ export class LayoutEngine {
       const hasExplicitRotation = !!(axis.labels?.rotation);
       const fontSize = parseFontSizePx(axis.labels?.style?.fontSize as string || DEFAULT_CHART_TEXT_SIZE);
       const fontWeight = String(axis.labels?.style?.fontWeight ?? 'normal');
+      const fontFamily = (axis.labels?.style?.fontFamily as string) || AXIS_FONT_FAMILY;
       const cats = axis.categories;
 
       /**
@@ -576,7 +579,7 @@ export class LayoutEngine {
        * axis renderer's own overlap test.
        */
       const maxLabelPx = (cats && cats.length > 0)
-        ? cats.reduce((m, c) => Math.max(m, measureTextWidth(String(c), fontSize, fontWeight)), 0)
+        ? cats.reduce((m, c) => Math.max(m, measureTextWidth(String(c), fontSize, fontWeight, fontFamily)), 0)
         : 0;
 
       let labelHeight = 30;

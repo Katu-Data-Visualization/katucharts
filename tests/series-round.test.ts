@@ -84,7 +84,7 @@ describe('bar race', () => {
   it('replaces its data and controls instead of adding to them', () => {
     const { chart, el } = race();
     const s = chart.series?.[0] ?? chart.seriesInstances[0];
-    expect(texts(el, '.katucharts-race-value')).toEqual(['1.5']);
+    expect(texts(el, '.katucharts-race-value')).toEqual([(1.5).toLocaleString()]);
     s.setData(frames(7), true, false);
     expect(texts(el, '.katucharts-race-value')).toEqual(['7']);
     expect(controls(el)).toBe(1);

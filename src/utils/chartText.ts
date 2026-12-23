@@ -120,6 +120,9 @@ export function setMeasureFontFamily(family: string | undefined): void {
   if (family && family.trim()) _measureFontFamily = family.trim();
 }
 
+/** Font of axis labels without one of their own: the axis sets it on their group, whatever the page uses. */
+export const AXIS_FONT_FAMILY = 'sans-serif';
+
 /**
  * Measure the rendered width of a text string using canvas 2d measureText.
  * Falls back to `length * fontPx * 0.62` when running in a non-DOM env.
