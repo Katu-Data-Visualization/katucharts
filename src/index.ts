@@ -59,8 +59,8 @@ export const KatuCharts = {
 
   stockChart,
 
-  /** Available once `DataTableModule` has been registered with {@link KatuCharts.use}. */
-  dataTable: undefined as DataTableFactory | undefined,
+  /** Installed by `KatuCharts.use(DataTableModule)`; calling it before that throws. */
+  dataTable: undefined as unknown as DataTableFactory,
 
   setOptions(options: Partial<KatuChartsOptions>): void {
     setGlobalOptions(options);
@@ -142,7 +142,7 @@ export const setLicenseKey = KatuCharts.setLicenseKey;
 export const isLicensed = KatuCharts.isLicensed;
 export const configureLicensing = KatuCharts.configureLicensing;
 /** Live binding: set when `use(DataTableModule)` installs the factory. */
-export let dataTable: DataTableFactory | undefined;
+export let dataTable: DataTableFactory;
 export { getPalette, getTheme, PALETTES as palettes, THEMES as themes, THEME_NAMES as themeNames } from './utils/color';
 export { dateFormat, numberFormat, templateFormat, stripHtmlTags } from './utils/format';
 

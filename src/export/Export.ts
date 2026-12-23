@@ -22,6 +22,14 @@ export interface ExportSeries {
   valueKeys?: string[];
 }
 
+interface TableRow {
+  cells: any[];
+  name?: string;
+  category?: string | number;
+  /** The last series that put a point here. */
+  filledBy?: ExportSeries;
+}
+
 export type CSVOptions = NonNullable<ExportingOptions['csv']>;
 
 const DEFAULT_VALUE_KEYS = ['y'];
@@ -358,37 +366,62 @@ export class ExportModule {
 
   /**
    * One row per name or x value, holding the points of every series there. When a
-   * series repeats a value, its nth point goes to the nth row of that value.
+   * series repeats a value, its nth point goes to the nth row of that value. A
+   * named point and an unnamed one share the row of the category both stand on.
    */
   private static getRows(seriesData: ExportSeries[]): any[][] {
     const width = seriesData.reduce((sum, s) => sum + (s.valueKeys ?? DEFAULT_VALUE_KEYS).length, 1);
-    const rows: any[][] = [];
-    const rowsByKey = new Map<any, any[][]>();
+    const rows: TableRow[] = [];
+    const byName = new Map<any, TableRow[]>();
+    const byX = new Map<any, TableRow[]>();
+    const addTo = (index: Map<any, TableRow[]>, key: any, row: TableRow): void => {
+      const list = index.get(key);
+      if (list) list.push(row);
+      else index.set(key, [row]);
+    };
+    const sameCategory = (row: TableRow, d: ExportPoint): boolean =>
+      d.category !== undefined && row.category === d.category;
     let column = 1;
 
     for (const s of seriesData) {
       const keys = s.valueKeys ?? DEFAULT_VALUE_KEYS;
-      const used = new Map<any, number>();
+      /** Rows before the cursor are taken by this series or can never hold its points. */
+      const cursors = new Map<TableRow[], number>();
+      const nextFree = (list: TableRow[] | undefined, accepts: (row: TableRow) => boolean): TableRow | undefined => {
+        if (!list) return undefined;
+        let i = cursors.get(list) ?? 0;
+        while (i < list.length && (list[i].filledBy === s || !accepts(list[i]))) i++;
+        cursors.set(list, i);
+        return list[i];
+      };
 
       for (const d of s.data) {
-        const key = d.name ?? d.x ?? '';
-        const nth = used.get(key) ?? 0;
-        used.set(key, nth + 1);
+        const { name } = d;
+        const x = d.x ?? '';
+        let row = name != null
+          ? nextFree(byName.get(name), () => true) ?? nextFree(byX.get(x), r => r.name == null && sameCategory(r, d))
+          : nextFree(byX.get(x), r => r.name == null || sameCategory(r, d));
 
-        let sameKey = rowsByKey.get(key);
-        if (!sameKey) rowsByKey.set(key, sameKey = []);
-        let row = sameKey[nth];
         if (!row) {
-          row = new Array(width).fill(null);
-          row[0] = d.name ?? d.category ?? key;
-          sameKey.push(row);
+          row = { cells: new Array(width).fill(null), name, category: d.category };
+          row.cells[0] = name ?? d.category ?? x;
           rows.push(row);
+          addTo(byX, x, row);
+          if (name != null) addTo(byName, name, row);
+        } else if ((row.name == null) !== (name == null)) {
+          row.cells[0] = d.category;
+          if (row.name == null) {
+            row.name = name;
+            addTo(byName, name, row);
+          }
         }
-        keys.forEach((k, i) => { row[column + i] = d[k] ?? null; });
+        row.filledBy = s;
+        const { cells } = row;
+        keys.forEach((k, i) => { cells[column + i] = d[k] ?? null; });
       }
       column += keys.length;
     }
-    return rows;
+    return rows.map(row => row.cells);
   }
 
   static getTable(

@@ -268,6 +268,42 @@ describe('header', () => {
     expect([th.getAttribute('aria-sort'), th.classList.contains('is-sorted')]).toEqual(['ascending', true]);
   });
 
+  it('sorts from the keyboard', () => {
+    const { table, host } = mount({ data: seq(2), sorting: { multiSort: true } });
+    const [first, second] = all<HTMLTableCellElement>(host, 'th');
+    expect([first.tabIndex, second.tabIndex]).toEqual([0, 0]);
+    press(first, 'Enter');
+    press(first, ' ');
+    press(first, 'a');
+    expect(table.getSortState()).toEqual([{ column: 'id', direction: 'desc' }]);
+    second.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+    expect(table.getSortState()).toHaveLength(2);
+
+    const repeated = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    first.dispatchEvent(repeated);
+    expect(repeated.defaultPrevented).toBe(true);
+    press(first.firstElementChild!, 'Enter');
+    expect(table.getSortState()).toHaveLength(2);
+  });
+
+  it('keeps headers that cannot be sorted out of the tab order', () => {
+    const { host } = mount({ data: seq(1), columns: [{ field: 'id', sortable: false }, { field: 'name', header: () => '<b>N</b>' }] });
+    expect(all(host, 'th').map(th => th.tabIndex)).toEqual([-1, -1]);
+  });
+
+  it('numbers the columns of array rows', () => {
+    const titles = (host: HTMLElement) => all(host, 'th').map(th => th.textContent);
+    const { table, host } = mount({ data: [[1, 'x'], [3, 'y']] });
+    expect(titles(host)).toEqual(['Column 1', 'Column 2']);
+    expect(table.getColumns().map(c => c.type)).toEqual(['number', 'string']);
+    table.update({ data: [[1, 2, 3]] });
+    expect(titles(host)).toEqual(['Column 1', 'Column 2', 'Column 3']);
+    table.setData([{ 0: 1, b: 2 }]);
+    expect(titles(host)).toEqual(['0', 'B']);
+    table.setData([[1, 2], [3, 4]]);
+    expect(titles(host)).toEqual(['Column 1', 'Column 2']);
+  });
+
   it('puts header groups over their own columns', () => {
     const { host } = mount({
       data: [{ a: 1, b: 2, c: 3 }], selection: { mode: 'multi', checkbox: true },

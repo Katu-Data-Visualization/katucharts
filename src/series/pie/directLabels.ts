@@ -65,6 +65,9 @@ export function measureLabel(text: string, m: LabelFontMetrics): number {
   return measureTextWidth(text, m.fontPx, m.fontWeight, m.fontFamily);
 }
 
+/** Longer labels never fit beside a slice, and measuring them stalls the page. */
+const MAX_LABEL_CHARS = 1000;
+
 /**
  * Resolves a point's label to its rendered text (formatter/format/fallback,
  * HTML stripped) plus any inline `color:` declared in the markup. Shared by the
@@ -94,7 +97,11 @@ export function resolveLabelText(
   let inlineColor: string | undefined;
   const colorMatch = /(?:^|[\s;"'])color\s*:\s*([^;"'>]+)/i.exec(text);
   if (colorMatch) inlineColor = sanitizeColor(colorMatch[1], accentColor);
-  return { text: stripHtmlTags(text), inlineColor };
+  const plain = stripHtmlTags(text);
+  return {
+    text: plain.length > MAX_LABEL_CHARS ? `${plain.slice(0, MAX_LABEL_CHARS)}…` : plain,
+    inlineColor,
+  };
 }
 
 /** Estimated wrapped line count for a label, from its width vs available space. */
@@ -131,10 +138,16 @@ export function wrapLabelLines(
   if (cur) lines.push(cur);
 
   if (lines.length > maxLines) {
-    let last = lines.slice(maxLines - 1).join(' ');
-    while (last.length > 1 && measureLabel(`${last}…`, m) > maxWidth) last = last.slice(0, -1);
+    const rest = lines.slice(maxLines - 1).join(' ');
+    let fits = 1;
+    let tooLong = rest.length + 1;
+    while (tooLong - fits > 1) {
+      const mid = (fits + tooLong) >> 1;
+      if (measureLabel(`${rest.slice(0, mid)}…`, m) <= maxWidth) fits = mid;
+      else tooLong = mid;
+    }
     lines.length = maxLines - 1;
-    lines.push(`${last.trimEnd()}…`);
+    lines.push(`${rest.slice(0, fits).trimEnd()}…`);
   }
 
   textEl.text(null);

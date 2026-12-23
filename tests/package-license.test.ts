@@ -65,6 +65,27 @@ describe('online license check', () => {
     expect(manager.isLicensed()).toBe(false);
   });
 
+  it.each<[string, Reply]>([
+    ['404', { status: 404 }],
+    ['503', { status: 503 }],
+    ['HTML page', { body: '<html>' }],
+  ])('keeps a rejected key rejected after a %s, until it is confirmed again', async (_name, reply) => {
+    replies = [VALID, { body: '{"valid":false}' }, reply, reply, VALID];
+    manager.setKey(keyFor('k1'));
+    await wait();
+    await recheck();
+    await recheck();
+    expect(manager.isLicensed()).toBe(false);
+
+    manager.setKey(keyFor('k1'));
+    await wait();
+    expect(manager.isLicensed()).toBe(false);
+
+    await recheck();
+    expect(replies).toHaveLength(0);
+    expect(manager.isLicensed()).toBe(true);
+  });
+
   it('ignores a late reply for a key that was replaced', async () => {
     replies = [{ body: '{"valid":false}', delay: 30 }, VALID];
     manager.setKey(keyFor('k1'));

@@ -71,6 +71,25 @@ describe('chart data export', () => {
     expect(csv('line', [[1704067200000, 1]], { ...time, exporting: { csv: { dateFormat: '%Y' } } })).toBe('Category,S\n2024,1');
   });
 
+  it('puts named and unnamed points of a category in one row', () => {
+    const named = { type: 'column', data: [{ name: 'a', y: 1 }, { name: 'b', y: 2 }] };
+    const plain = { type: 'column', data: [3, 4] };
+    const table = (series: any[], xAxis?: any) => chart({ series, xAxis }).getCSV().split('\n').slice(1).join(' ');
+    const categories = ['a', 'b'];
+
+    expect(table([named, plain], { categories })).toBe('a,1,3 b,2,4');
+    expect(table([plain, named, named], { categories })).toBe('a,3,1,1 b,4,2,2');
+    expect(table([named, plain], { type: 'category' })).toBe('a,1,3 b,2,4');
+    const reversed = { type: 'column', data: [{ name: 'b', y: 3 }, { name: 'a', y: 4 }] };
+    expect(table([named, reversed], { type: 'category' })).toBe('a,1,4 b,2,3');
+    const own = { type: 'column', data: [{ name: 'Foo', y: 5 }] };
+    expect(table([own], { categories })).toBe('Foo,5');
+    expect(table([own, plain], { categories })).toBe('a,5,3 b,,4');
+    expect(table([{ type: 'line', data: [[0, 1]] }, { type: 'scatter', data: [{ x: 0, y: 2, name: 'Event' }] }], { type: 'datetime' }))
+      .toBe('1970-01-01 00:00:00,1,2');
+    expect(table([{ type: 'scatter', data: [{ x: 5, y: 1, name: 'P' }] }, { type: 'line', data: [[5, 3]] }])).toBe('P,1, 5,,3');
+  });
+
   it('escapes the spreadsheet and marks formulas as text', async () => {
     const blobs: Blob[] = [];
     const download = vi.spyOn(ExportModule, 'downloadBlob').mockImplementation(blob => { blobs.push(blob); });

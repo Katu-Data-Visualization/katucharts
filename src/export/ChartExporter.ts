@@ -10,6 +10,7 @@
 import type { SVGRenderer } from '../core/SVGRenderer';
 import type { InternalConfig, ExportingOptions } from '../types/options';
 import type { BaseSeries } from '../series/BaseSeries';
+import { CategoryAxis } from '../axis/Axis';
 import { dateFormat, escapeHtml, getUseUTC, setUseUTC } from '../utils/format';
 import { ExportModule, type ExportPoint, type ExportSeries } from './Export';
 
@@ -285,8 +286,10 @@ export class ChartExporter {
     const categoryOf = (x: any): string | undefined => {
       if (typeof x !== 'number') return undefined;
       if (xAxis?.type === 'datetime') return dateFormat(dateFormatStr, x);
+      const axis = series.xAxis;
+      const category = xAxis?.categories?.[x] ?? (axis instanceof CategoryAxis ? axis.getCategoryName(x) : undefined);
       // Categories padded to the data are zero-width text; the index says more.
-      return xAxis?.categories?.[x]?.replace(/\u200b/g, '') || undefined;
+      return String(category ?? '').replace(/\u200b/g, '') || undefined;
     };
 
     return {

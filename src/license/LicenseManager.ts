@@ -197,12 +197,10 @@ class LicenseManagerClass {
 
   private applyResult(kid: string, result: OnlineResult): void {
     const prev = this.cache;
-    const entry: CacheEntry = {
-      kid,
-      lastResult: result,
-      lastValidAt: result === 'valid' ? now() : prev?.lastValidAt ?? 0,
-      updatedAt: now(),
-    };
+    /** A rejected key stays rejected until the backend confirms it again. */
+    const lastResult = result === 'unreachable' && prev?.lastResult === 'invalid' ? 'invalid' : result;
+    const lastValidAt = { valid: now(), invalid: 0, unreachable: prev?.lastValidAt ?? 0 }[lastResult];
+    const entry: CacheEntry = { kid, lastResult, lastValidAt, updatedAt: now() };
     this.cache = entry;
     this.saveCache(entry);
     this.emit();

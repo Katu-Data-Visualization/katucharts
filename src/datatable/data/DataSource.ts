@@ -11,6 +11,7 @@ export interface DataSourceResult {
 
 export class DataSource {
   private rawData: any[] = [];
+  private arrayRows = false;
   private options: DataTableOptions;
 
   constructor(options: DataTableOptions) {
@@ -20,6 +21,7 @@ export class DataSource {
   loadSync(): DataSourceResult {
     if (this.options.chart) {
       this.rawData = this.extractChartData(this.options.chart);
+      this.arrayRows = false;
     } else if (Array.isArray(this.options.data)) {
       this.rawData = this.normalizeData(this.options.data);
     }
@@ -76,6 +78,11 @@ export class DataSource {
     return this.rawData;
   }
 
+  /** Whether the rows came as arrays, so their fields are only positions. */
+  hasArrayRows(): boolean {
+    return this.arrayRows;
+  }
+
   addRow(row: any, index?: number): void {
     const normalized = this.normalizeRow(row);
     if (index !== undefined && index >= 0 && index <= this.rawData.length) {
@@ -112,8 +119,9 @@ export class DataSource {
   }
 
   private normalizeData(data: any[]): any[] {
+    this.arrayRows = Array.isArray(data[0]);
     if (!data.length) return [];
-    if (Array.isArray(data[0])) {
+    if (this.arrayRows) {
       return data.map((row, i) => {
         const obj: Record<string, any> = {};
         (row as any[]).forEach((val, j) => {

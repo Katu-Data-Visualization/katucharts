@@ -38,17 +38,11 @@ export function detectColumnType(values: any[]): ColumnType {
   return 'string';
 }
 
-export function inferColumnsFromData(data: any[]): ColumnDefinition[] {
+/** `arrayRows`: the rows were arrays, so each field is a position and gets a numbered title. */
+export function inferColumnsFromData(data: any[], arrayRows = false): ColumnDefinition[] {
   if (!data.length) return [];
 
   const firstRow = data[0];
-  if (Array.isArray(firstRow)) {
-    return firstRow.map((_: any, i: number) => ({
-      field: String(i),
-      title: `Column ${i + 1}`,
-    }));
-  }
-
   const fields = Object.keys(firstRow);
   const sampleSize = Math.min(data.length, 100);
   const sample = data.slice(0, sampleSize);
@@ -69,7 +63,7 @@ export function inferColumnsFromData(data: any[]): ColumnDefinition[] {
     const type = detectColumnType(values);
     columns.push({
       field,
-      title: formatFieldAsTitle(field),
+      title: arrayRows ? `Column ${Number(field) + 1}` : formatFieldAsTitle(field),
       type,
     });
   }
