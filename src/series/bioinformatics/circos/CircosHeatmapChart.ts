@@ -22,6 +22,7 @@ import {
   EASE_HOVER,
 } from '../../../core/animationConstants';
 import { arrayMin, arrayMax } from '../../../utils/math';
+import { resolvePercent } from '../../../utils/geometry';
 
 interface HeatmapRow {
   id: string;
@@ -40,12 +41,12 @@ export class CircosHeatmapChart extends BaseSeries {
     const cfg = this.config as any;
 
     const centerCfg = cfg.center || ['50%', '50%'];
-    const cx = this.resolvePercent(centerCfg[0], plotArea.width);
-    const cy = this.resolvePercent(centerCfg[1], plotArea.height);
+    const cx = resolvePercent(centerCfg[0] ?? '50%', plotArea.width);
+    const cy = resolvePercent(centerCfg[1] ?? '50%', plotArea.height);
 
     const sizePct = cfg.size;
     const maxDim = sizePct
-      ? this.resolvePercent(sizePct, Math.min(plotArea.width, plotArea.height))
+      ? resolvePercent(sizePct, Math.min(plotArea.width, plotArea.height))
       : Math.min(plotArea.width, plotArea.height);
     const labelMargin = Math.max(15, maxDim * 0.05);
     const outerRadius = maxDim / 2 - labelMargin;
@@ -267,13 +268,6 @@ export class CircosHeatmapChart extends BaseSeries {
           event,
         );
       });
-  }
-
-  private resolvePercent(val: string | number, total: number): number {
-    if (typeof val === 'string' && val.endsWith('%')) {
-      return (parseFloat(val) / 100) * total;
-    }
-    return typeof val === 'number' ? val : parseFloat(val) || total / 2;
   }
 
   getDataExtents() {

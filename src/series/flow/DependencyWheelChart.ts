@@ -3,6 +3,7 @@ import { interpolate } from 'd3-interpolate';
 import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
+import { resolvePercent } from '../../utils/geometry';
 import { isNodeId, linkWeight } from './linkData';
 import type { InternalSeriesConfig, SankeyNodeOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
@@ -66,8 +67,8 @@ export class DependencyWheelChart extends BaseSeries {
     }
 
     const centerCfg = cfg.center || ['50%', '50%'];
-    const cxo = this.resolvePercent(centerCfg[0], plotArea.width);
-    const cyo = this.resolvePercent(centerCfg[1], plotArea.height);
+    const cxo = resolvePercent(centerCfg[0] ?? '50%', plotArea.width);
+    const cyo = resolvePercent(centerCfg[1] ?? '50%', plotArea.height);
 
     const sizePct = cfg.size;
     /**
@@ -85,7 +86,7 @@ export class DependencyWheelChart extends BaseSeries {
       Math.min(plotArea.width - 2 * horizAllowance, plotArea.height - 2 * vertAllowance)
     );
     const maxDim = sizePct
-      ? this.resolvePercent(sizePct, sizeBase)
+      ? resolvePercent(sizePct, sizeBase)
       : sizeBase;
     const outerRadius = Math.max(40, maxDim / 2 - 2);
     const innerRadius = outerRadius - nodeWidth;
@@ -980,13 +981,6 @@ export class DependencyWheelChart extends BaseSeries {
         this.distributeBoxes(boxes, reducedLength, originalLength, reducedLength / 4);
       }
     }
-  }
-
-  private resolvePercent(val: string | number, total: number): number {
-    if (typeof val === 'string' && val.endsWith('%')) {
-      return (parseFloat(val) / 100) * total;
-    }
-    return typeof val === 'number' ? val : parseFloat(val) || total / 2;
   }
 
   /**
