@@ -77,6 +77,9 @@ class LicenseManagerClass {
 
   private cache: CacheEntry | null = null;
   private pending = false;
+  /** Identifies the latest online check, so a superseded reply is dropped. */
+  private checkId = 0;
+  private controller: AbortController | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   private listeners = new Set<(licensed: boolean) => void>();
@@ -99,6 +102,7 @@ class LicenseManagerClass {
     this.payload = null;
     this.offlineValid = false;
     this.cache = null;
+    this.cancelCheck();
 
     const result = this.validate(key);
     if (result) {
@@ -151,38 +155,43 @@ class LicenseManagerClass {
     }
   }
 
+  private cancelCheck(): void {
+    this.checkId++;
+    this.pending = false;
+    this.controller?.abort();
+    this.controller = null;
+  }
+
   private async verifyOnline(): Promise<void> {
     if (!this.verifyUrl || !this.licenseKey || !this.payload) return;
     if (typeof fetch === 'undefined') return;
 
+    this.cancelCheck();
+    const checkId = this.checkId;
     this.pending = true;
     const kid = this.payload.kid ?? '';
     const domain = typeof window !== 'undefined' ? window.location.hostname : '';
 
     let result: OnlineResult = 'unreachable';
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeout = controller ? setTimeout(() => controller.abort(), VERIFY_TIMEOUT_MS) : null;
+    this.controller = controller;
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeout = controller ? setTimeout(() => controller.abort(), VERIFY_TIMEOUT_MS) : null;
-
       const res = await fetch(this.verifyUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ key: this.licenseKey, domain, kid }),
         signal: controller?.signal,
       });
-      if (timeout) clearTimeout(timeout);
-
-      if (res.ok) {
-        const data = (await res.json()) as { valid?: boolean };
-        result = data.valid ? 'valid' : 'invalid';
-      } else if (res.status >= 400 && res.status < 500) {
-        result = 'invalid';
-      }
+      result = await readVerdict(res);
     } catch {
       result = 'unreachable';
     }
+    if (timeout) clearTimeout(timeout);
 
+    if (checkId !== this.checkId) return;
     this.pending = false;
+    this.controller = null;
     this.applyResult(kid, result);
   }
 
@@ -279,6 +288,21 @@ class LicenseManagerClass {
       return hostname === d;
     });
   }
+}
+
+/** Statuses that describe the request or a proxy, never the key itself. */
+const TRANSIENT_STATUSES = new Set([407, 408, 425, 429]);
+
+/**
+ * Only an explicit JSON verdict decides the state of a key. Anything else (an
+ * error page, an empty body, a rate limit, a missing route) says nothing about
+ * the license and counts as an unreachable backend.
+ */
+async function readVerdict(res: Response): Promise<OnlineResult> {
+  if (res.status >= 500 || TRANSIENT_STATUSES.has(res.status)) return 'unreachable';
+  const data = (await res.json()) as { valid?: unknown } | null;
+  if (data?.valid === false) return 'invalid';
+  return res.ok && data?.valid === true ? 'valid' : 'unreachable';
 }
 
 function now(): number {

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'path';
 
 const entries: Record<string, { entry: string; name: string; fileName: string; external?: string[] }> = {
@@ -26,14 +26,36 @@ const entries: Record<string, { entry: string; name: string; fileName: string; e
     entry: resolve(__dirname, 'src/react.tsx'),
     name: 'KatuChartsReact',
     fileName: 'katucharts-react',
-    external: ['react', 'react-dom', 'react/jsx-runtime'],
+    external: ['react', 'react-dom'],
   },
 };
 
 const target = process.env.BUILD_ENTRY || 'index';
 const config = entries[target];
 
+/**
+ * Copies the UMD bundle to a .cjs file for `require`. Inside a "type": "module"
+ * package Node parses .js files as ES modules, where a UMD wrapper exports nothing.
+ */
+const commonJsCopy: Plugin = {
+  name: 'commonjs-copy',
+  enforce: 'post',
+  generateBundle(options, bundle) {
+    if (options.format !== 'umd') return;
+    for (const output of Object.values(bundle)) {
+      if (output.type === 'chunk') {
+        this.emitFile({ type: 'asset', fileName: `${config.fileName}.cjs`, source: output.code });
+      }
+    }
+  },
+};
+
 export default defineConfig({
+  plugins: [commonJsCopy],
+  /** React's script-tag builds define no global for the automatic JSX runtime. */
+  esbuild: target === 'react'
+    ? { jsx: 'transform', jsxFactory: 'createElement', jsxInject: `import { createElement } from 'react'` }
+    : undefined,
   define: {
     __KATU_LICENSE_PUBLIC_KEY__: JSON.stringify(
       process.env.KATU_LICENSE_PUBLIC_KEY || '3ab57dfcba56a3c6b1949906ef075ff6536f2a40b328a77733e4d8d837cb6abe',
@@ -51,18 +73,17 @@ export default defineConfig({
     },
     sourcemap: false,
     emptyOutDir: target === 'index',
-    rollupOptions: config.external
-      ? {
-          external: config.external,
-          output: {
-            globals: {
-              react: 'React',
-              'react-dom': 'ReactDOM',
-              'react/jsx-runtime': 'jsxRuntime',
-            },
-          },
-        }
-      : undefined,
+    rollupOptions: {
+      /** Optional peers stay as bare imports so the consumer's own copy is used. */
+      external: ['jspdf', ...(config.external ?? [])],
+      output: {
+        exports: 'named',
+        globals: {
+          react: 'React',
+          'react-dom': 'ReactDOM',
+        },
+      },
+    },
   },
   resolve: {
     alias: {

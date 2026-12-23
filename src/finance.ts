@@ -2,15 +2,27 @@
  * KatuCharts — Finance charts plugin.
  *
  * Import this module to register all finance series types:
- *   import 'katucharts/finance';
+ *   import 'katucharts.js/finance';
+ *
+ * Or register it explicitly:
+ *   import { FinanceModule } from 'katucharts.js/finance';
+ *   KatuCharts.use(FinanceModule);
  *
  * Or import named exports for manual control:
- *   import { registerFinanceSeriesTypes, HeikinAshiChart, SMA } from 'katucharts/finance';
+ *   import { registerFinanceSeriesTypes, HeikinAshiChart, SMA } from 'katucharts.js/finance';
  */
 
+import type { ModuleDefinition } from './core/Registry';
 import { registerFinanceSeriesTypes } from './core/registerFinance';
 
 registerFinanceSeriesTypes();
+
+export const FinanceModule: ModuleDefinition = {
+  name: 'finance',
+  init() {
+    registerFinanceSeriesTypes();
+  },
+};
 
 export { registerFinanceSeriesTypes } from './core/registerFinance';
 

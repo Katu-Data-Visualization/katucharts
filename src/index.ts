@@ -9,7 +9,10 @@ import { ExportModule } from './export/Export';
 import { LicenseManager, type LicenseConfig } from './license/LicenseManager';
 import { dateFormat, numberFormat, templateFormat, stripHtmlTags } from './utils/format';
 import { parseColor, PALETTES, getPalette, THEMES, getTheme, THEME_NAMES } from './utils/color';
+import { stockChart } from './stockcharts';
+import type { DataTable } from './datatable/DataTable';
 import type { KatuChartsOptions } from './types/options';
+import type { DataTableOptions } from './types/datatable-options';
 import { registerCoreSeriesTypes } from './core/registerCore';
 import { registerGeneralSeriesTypes } from './core/registerGeneral';
 import { registerFinancialSeriesTypes } from './core/registerFinancial';
@@ -48,10 +51,17 @@ export function wrap(obj: any, method: string, wrapper: (...args: any[]) => any)
   };
 }
 
+type DataTableFactory = (container: string | HTMLElement, options: DataTableOptions) => DataTable;
+
 export const KatuCharts = {
   chart(containerOrId: string | HTMLElement, options: KatuChartsOptions): Chart {
     return new Chart(containerOrId, options);
   },
+
+  stockChart,
+
+  /** Available once `DataTableModule` has been registered with {@link KatuCharts.use}. */
+  dataTable: undefined as DataTableFactory | undefined,
 
   setOptions(options: Partial<KatuChartsOptions>): void {
     setGlobalOptions(options);
@@ -98,6 +108,7 @@ export const KatuCharts = {
   use(module: ModuleDefinition): void {
     ModuleRegistry.register(module);
     module.init(KatuCharts);
+    dataTable = KatuCharts.dataTable;
   },
 
   setLicenseKey(key: string): boolean {
@@ -120,20 +131,29 @@ export default KatuCharts;
 /**
  * Namespace methods mirrored as named exports so namespace-style imports
  * (`import * as KatuCharts from 'katucharts'`) expose the same API surface
- * as the default export.
+ * as the default export. The script-tag global is this same namespace.
  */
 export const chart = KatuCharts.chart;
 export const setOptions = KatuCharts.setOptions;
 export const getOptions = KatuCharts.getOptions;
 export const color = KatuCharts.color;
-export { getPalette, getTheme, PALETTES as palettes, THEMES as themes } from './utils/color';
+export const setTheme = KatuCharts.setTheme;
+export const use = KatuCharts.use;
+export const setLicenseKey = KatuCharts.setLicenseKey;
+export const isLicensed = KatuCharts.isLicensed;
+export const configureLicensing = KatuCharts.configureLicensing;
+/** Live binding: set when `use(DataTableModule)` installs the factory. */
+export let dataTable: DataTableFactory | undefined;
+export { getPalette, getTheme, PALETTES as palettes, THEMES as themes, THEME_NAMES as themeNames } from './utils/color';
 export { dateFormat, numberFormat, templateFormat, stripHtmlTags } from './utils/format';
 
 export { Chart } from './core/Chart';
+export { stockChart } from './stockcharts';
 export { EventBus } from './core/EventBus';
 export { SVGRenderer } from './core/SVGRenderer';
 export { OptionsParser, setGlobalOptions, getGlobalOptions } from './core/OptionsParser';
 export { ChartRegistry, ModuleRegistry } from './core/Registry';
+export type { ModuleDefinition } from './core/Registry';
 export { BaseSeries } from './series/BaseSeries';
 export { ExportModule } from './export/Export';
 export { ResponsiveEngine } from './responsive/ResponsiveEngine';
@@ -146,6 +166,7 @@ export { DataLabels } from './components/DataLabels';
 export { Crosshair } from './components/Crosshair';
 export { ExportButton } from './components/ExportButton';
 export { LicenseManager } from './license/LicenseManager';
+export type { LicenseConfig } from './license/LicenseManager';
 export { Navigator } from './stock/Navigator';
 export { RangeSelector } from './stock/RangeSelector';
 export { DataGrouping } from './stock/DataGrouping';
