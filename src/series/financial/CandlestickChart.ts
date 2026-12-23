@@ -1,4 +1,3 @@
-import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';

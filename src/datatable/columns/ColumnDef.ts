@@ -3,7 +3,7 @@
  */
 
 import type {
-  ColumnDefinition, ColumnType, FilterType, InternalColumnDef, AlignType,
+  ColumnDefinition, ColumnType, InternalColumnDef, AlignType,
 } from '../../types/datatable-options';
 
 export function detectColumnType(values: any[]): ColumnType {
@@ -90,16 +90,6 @@ export function defaultAlignForType(type?: ColumnType): AlignType {
     case 'number': return 'right';
     case 'boolean': return 'center';
     default: return 'left';
-  }
-}
-
-export function defaultFilterTypeForColumn(col: ColumnDefinition): FilterType {
-  if (col.filterType) return col.filterType;
-  switch (col.type) {
-    case 'number': return 'number';
-    case 'date': return 'date';
-    case 'boolean': return 'select';
-    default: return 'text';
   }
 }
 

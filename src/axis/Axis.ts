@@ -3,7 +3,7 @@
  */
 
 import {
-  scaleLinear, scaleLog, scaleTime, scaleUtc, scaleBand, scalePoint, scaleSequential,
+  scaleLinear, scaleLog, scaleTime, scaleUtc, scaleBand, 
   type ScaleLinear, type ScaleLogarithmic, type ScaleTime, type ScaleBand,
 } from 'd3-scale';
 import {
@@ -12,11 +12,12 @@ import {
 import { Selection, select } from 'd3-selection';
 import 'd3-transition';
 import { timeFormat, utcFormat } from 'd3-time-format';
-import type { InternalAxisConfig, PlotArea, PlotBandOptions, PlotLineOptions } from '../types/options';
+import type { InternalAxisConfig, PlotArea } from '../types/options';
 import { siFormat, numberFormat, getUseUTC, templateFormat, stripHtmlTags } from '../utils/format';
 import { arrayMax, arrayMin, decimalPlaces, multiplesOf } from '../utils/math';
 import { timeTicksByInterval } from './timeTicks';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, measureTextWidth, parseFontSizePx, readableTextColor } from '../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, ROTATED_AXIS_LABEL_MAX_EXTENT, measureTextWidth, parseFontSizePx, readableTextColor } from '../utils/chartText';
+import { resolveDashArray } from '../utils/dash';
 
 /** Length of the tick marks d3-axis draws, and its gap to the labels. */
 const D3_TICK_SIZE = 6;
@@ -754,14 +755,14 @@ class BaseAxis {
           .attr('y1', 0).attr('y2', plotArea.height)
           .attr('stroke', this.config.gridLineColor || '#e6e6e6')
           .attr('stroke-width', gridWidth)
-          .attr('stroke-dasharray', this.getDashArray(this.config.gridLineDashStyle));
+          .attr('stroke-dasharray', resolveDashArray(this.config.gridLineDashStyle));
       } else {
         gridGroup.append('line')
           .attr('x1', 0).attr('x2', plotArea.width)
           .attr('y1', pos).attr('y2', pos)
           .attr('stroke', this.config.gridLineColor || '#e6e6e6')
           .attr('stroke-width', gridWidth)
-          .attr('stroke-dasharray', this.getDashArray(this.config.gridLineDashStyle));
+          .attr('stroke-dasharray', resolveDashArray(this.config.gridLineDashStyle));
       }
     }
 
@@ -929,7 +930,7 @@ class BaseAxis {
           .attr('y1', 0).attr('y2', plotArea.height)
           .attr('stroke', pl.color || '#999')
           .attr('stroke-width', pl.width || 1)
-          .attr('stroke-dasharray', this.getDashArray(pl.dashStyle))
+          .attr('stroke-dasharray', resolveDashArray(pl.dashStyle))
           .attr('class', `katucharts-plot-line${pl.className ? ' ' + pl.className : ''}`);
       } else {
         lineEl = group.append('line')
@@ -937,7 +938,7 @@ class BaseAxis {
           .attr('y1', pos).attr('y2', pos)
           .attr('stroke', pl.color || '#999')
           .attr('stroke-width', pl.width || 1)
-          .attr('stroke-dasharray', this.getDashArray(pl.dashStyle))
+          .attr('stroke-dasharray', resolveDashArray(pl.dashStyle))
           .attr('class', `katucharts-plot-line${pl.className ? ' ' + pl.className : ''}`);
       }
 
@@ -1124,16 +1125,6 @@ class BaseAxis {
       group.selectChildren<SVGElement, unknown>(`.katucharts-plot-line-label${owned}`)
         .each(function() { parent!.appendChild(this); });
     }
-  }
-
-  protected getDashArray(style?: string): string {
-    const map: Record<string, string> = {
-      'Solid': 'none', 'ShortDash': '6,2', 'ShortDot': '2,2',
-      'ShortDashDot': '6,2,2,2', 'Dot': '2,6', 'Dash': '8,6',
-      'LongDash': '16,6', 'DashDot': '8,6,2,6', 'LongDashDot': '16,6,2,6',
-      'LongDashDotDot': '16,6,2,6,2,6',
-    };
-    return map[style || 'Solid'] || 'none';
   }
 
   destroy(): void {}

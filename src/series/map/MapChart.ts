@@ -2,7 +2,7 @@ import { geoGraticule, type GeoProjection } from 'd3-geo';
 import {
   createMapProjection, applyGlobeProjection, isGlobeProjection,
 } from './mapProjection';
-import { scaleSequential, scaleLinear, scaleLog } from 'd3-scale';
+import { scaleLinear, scaleLog } from 'd3-scale';
 import {
   interpolateBlues, interpolateReds, interpolateGreens, interpolateOranges,
   interpolatePurples, interpolateGreys, interpolateYlOrRd, interpolateYlGnBu,
@@ -16,9 +16,9 @@ import { color as d3Color } from 'd3-color';
 import { timer as d3Timer, type Timer } from 'd3-timer';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import type { InternalSeriesConfig } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,

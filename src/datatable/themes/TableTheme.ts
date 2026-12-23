@@ -12,7 +12,7 @@
 
 import type {
   CSSObject, DataTableStyleOptions, DensityMode, LayoutStyle,
-  InternalColumnDef, RowStyleContext,
+  RowStyleContext,
 } from '../../types/datatable-options';
 import { DENSITY_ROW_HEIGHTS, DENSITY_HEADER_HEIGHTS } from '../DataTableDefaults';
 

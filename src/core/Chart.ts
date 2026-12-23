@@ -4,7 +4,7 @@
 
 import type {
   KatuChartsOptions, InternalConfig, InternalSeriesConfig, SeriesOptions, AxisOptions,
-  PlotArea, SeriesType, PointOptions, ResponsiveRuleOptions,
+  PointOptions, ResponsiveRuleOptions,
 } from '../types/options';
 import { OptionsParser } from './OptionsParser';
 import { SVGRenderer } from './SVGRenderer';

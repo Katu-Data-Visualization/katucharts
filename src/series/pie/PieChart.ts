@@ -26,6 +26,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { resolvePercent } from '../../utils/geometry';
 
 /** Whether an angle (clockwise from the top, any multiple of a turn) points to the right half. */
 function isRightSide(angle: number): boolean {
@@ -132,8 +133,8 @@ export class PieChart extends BaseSeries {
     const labelsEnabled = outsideDls.length > 0;
 
     const center = this.config.center || ['50%', '50%'];
-    const cx = this.resolvePercent(center[0], plotArea.width);
-    const cy = this.resolvePercent(center[1], plotArea.height);
+    const cx = resolvePercent(center[0], plotArea.width);
+    const cy = resolvePercent(center[1], plotArea.height);
 
     const startAngle = (this.config.startAngle ?? 0) * Math.PI / 180;
     const endAngle = this.config.endAngle !== undefined
@@ -176,14 +177,14 @@ export class PieChart extends BaseSeries {
     const minDim = Math.min(plotArea.width, plotArea.height);
     const hasExplicitSize = this.config.size !== undefined && this.config.size !== null;
     const rawOuterDiameter = hasExplicitSize
-      ? this.resolvePercent(this.config.size!, minDim)
+      ? resolvePercent(this.config.size!, minDim)
       : availableSpace;
-    const minSize = this.config.minSize ? this.resolvePercent(this.config.minSize, minDim) : 0;
+    const minSize = this.config.minSize ? resolvePercent(this.config.minSize, minDim) : 0;
     const outerDiameter = labelsEnabled
       ? Math.max(Math.min(rawOuterDiameter, availableSpace), minSize)
       : Math.max(hasExplicitSize ? rawOuterDiameter : minDim, minSize);
     const outerRadius = outerDiameter / 2;
-    const innerRadius = this.resolvePercent(this.config.innerSize ?? (this.config._internalType === 'donut' ? '50%' : 0), outerRadius * 2) / 2;
+    const innerRadius = resolvePercent(this.config.innerSize ?? (this.config._internalType === 'donut' ? '50%' : 0), outerRadius * 2) / 2;
     const depth = this.config.depth ?? 0;
 
     const fillColor = this.config.fillColor;
@@ -780,14 +781,6 @@ export class PieChart extends BaseSeries {
         .attr('opacity', 0.7)
         .attr('transform', `translate(0,${depth})`);
     }
-  }
-
-  private resolvePercent(value: string | number, total: number): number {
-    if (typeof value === 'number') return value;
-    if (typeof value === 'string' && value.endsWith('%')) {
-      return (parseFloat(value) / 100) * total;
-    }
-    return parseFloat(value) || 0;
   }
 
   private resolveBorderRadius(val: number | BorderRadiusOptions | undefined): number {

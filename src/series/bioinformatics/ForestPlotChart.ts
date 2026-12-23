@@ -4,10 +4,9 @@
  * and diamond shapes for summary estimates.
  */
 
-import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import type { InternalSeriesConfig } from '../../types/options';
 import { FOREST_LABEL_GAP, forestEstimateText, forestFontPx, forestInterval, forestNameText } from '../../utils/forestPlotLabels';
 import {
   ENTRY_DURATION,

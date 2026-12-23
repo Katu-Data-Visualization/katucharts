@@ -16,7 +16,7 @@ import type { InternalSeriesConfig } from '../../../types/options';
 import { CircosLayoutEngine, parseRadius, safeMinMax } from './CircosLayoutEngine';
 import type { ChromosomeDef, ChromosomeArc, CircosColorScaleName } from './CircosTypes';
 import { getColorInterpolator } from './CircosColorScales';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../../utils/chartText';
 import {
   ENTRY_CIRCOS_DURATION,
   HOVER_DURATION,

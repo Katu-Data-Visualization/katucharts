@@ -5,7 +5,6 @@
 import { Chart } from './core/Chart';
 import { setGlobalOptions, getGlobalOptions } from './core/OptionsParser';
 import { ChartRegistry, ModuleRegistry, type ModuleDefinition } from './core/Registry';
-import { ExportModule } from './export/Export';
 import { LicenseManager, type LicenseConfig } from './license/LicenseManager';
 import { dateFormat, numberFormat, templateFormat, stripHtmlTags } from './utils/format';
 import { parseColor, PALETTES, getPalette, THEMES, getTheme, THEME_NAMES } from './utils/color';

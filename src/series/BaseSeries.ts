@@ -5,7 +5,7 @@
 
 import { Selection } from 'd3-selection';
 import 'd3-transition';
-import type { InternalSeriesConfig, SeriesOptions, PointOptions, PlotArea, DataLabelOptions, DashStyleType } from '../types/options';
+import type { InternalSeriesConfig, SeriesOptions, PointOptions, PlotArea } from '../types/options';
 import type { AxisInstance } from '../axis/Axis';
 import { EventBus } from '../core/EventBus';
 import { OptionsParser } from '../core/OptionsParser';
@@ -18,7 +18,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../core/animationConstants';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE, readableTextColor, parseFontSizePx, measureTextWidth } from '../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE, readableTextColor, parseFontSizePx, measureTextWidth } from '../utils/chartText';
 
 export interface SeriesContext {
   plotArea: PlotArea;
@@ -83,30 +83,13 @@ export interface SeriesHost {
   optionsChanged(series: BaseSeries, options: Partial<InternalSeriesConfig>, redraw: boolean): void;
 }
 
+export { DASH_STYLE_MAP, resolveDashArray } from '../utils/dash';
+
 export const STAGGER_MAX_POINTS = 500;
 
 export function staggerDelay(index: number, base: number, perItem: number, totalItems: number): number {
   if (totalItems > STAGGER_MAX_POINTS) return base;
   return base + index * perItem;
-}
-
-export const DASH_STYLE_MAP: Record<string, string> = {
-  'Solid': 'none',
-  'ShortDash': '6,2',
-  'ShortDot': '2,2',
-  'ShortDashDot': '6,2,2,2',
-  'ShortDashDotDot': '6,2,2,2,2,2',
-  'Dot': '2,6',
-  'Dash': '8,6',
-  'LongDash': '16,6',
-  'DashDot': '8,6,2,6',
-  'LongDashDot': '16,6,2,6',
-  'LongDashDotDot': '16,6,2,6,2,6',
-};
-
-export function resolveDashArray(style?: DashStyleType | string): string {
-  if (!style || style === 'Solid') return 'none';
-  return DASH_STYLE_MAP[style] || 'none';
 }
 
 export function brightenColor(color: string, amount: number): string {

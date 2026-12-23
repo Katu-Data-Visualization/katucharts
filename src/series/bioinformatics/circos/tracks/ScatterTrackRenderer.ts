@@ -3,8 +3,7 @@
  * Supports both SVG (small) and Canvas (large dataset) rendering.
  */
 
-import { scaleLinear } from 'd3-scale';
-import type { CircosTrack, TrackRenderOptions, ResolvedStyle } from '../CircosTypes';
+import type { CircosTrack, TrackRenderOptions } from '../CircosTypes';
 import type { CircosLayoutEngine } from '../CircosLayoutEngine';
 import { safeMinMax, parseColor } from '../CircosLayoutEngine';
 import { applyRules } from '../CircosRules';

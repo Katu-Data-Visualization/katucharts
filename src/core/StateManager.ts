@@ -4,7 +4,7 @@
 
 import type { InternalConfig, InternalSeriesConfig, AxisOptions, SeriesOptions } from '../types/options';
 import { EventBus } from './EventBus';
-import { deepMerge, deepClone } from '../utils/deepMerge';
+import { deepMerge } from '../utils/deepMerge';
 
 export class StateManager {
   private config: InternalConfig;

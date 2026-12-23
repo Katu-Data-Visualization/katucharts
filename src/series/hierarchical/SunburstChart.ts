@@ -16,6 +16,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { resolvePercent } from '../../utils/geometry';
 
 interface LevelConfig {
   level: number;
@@ -47,12 +48,12 @@ export class SunburstChart extends BaseSeries {
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
     const center = this.config.center || ['50%', '50%'];
-    const cx = this.resolvePercent(center[0], plotArea.width);
-    const cy = this.resolvePercent(center[1], plotArea.height);
+    const cx = resolvePercent(center[0], plotArea.width);
+    const cy = resolvePercent(center[1], plotArea.height);
     const configSize = this.config.size;
     const maxDim = Math.min(plotArea.width, plotArea.height);
     const radius = configSize
-      ? this.resolvePercent(configSize, maxDim) / 2 - 5
+      ? resolvePercent(configSize, maxDim) / 2 - 5
       : maxDim / 2 - 5;
 
     const startAngleDeg = this.config.startAngle ?? 0;
@@ -688,14 +689,6 @@ export class SunburstChart extends BaseSeries {
         offsetX += separator.length * 5;
       }
     });
-  }
-
-  private resolvePercent(value: string | number, total: number): number {
-    if (typeof value === 'number') return value;
-    if (typeof value === 'string' && value.endsWith('%')) {
-      return (parseFloat(value) / 100) * total;
-    }
-    return parseFloat(value) || 0;
   }
 
   private resolveBorderRadius(val: number | { radius?: number } | undefined): number {

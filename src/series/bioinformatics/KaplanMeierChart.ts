@@ -10,9 +10,7 @@ import type { InternalSeriesConfig, PointOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
-  HOVER_DURATION,
   EASE_ENTRY,
-  EASE_HOVER,
 } from '../../core/animationConstants';
 
 export class KaplanMeierChart extends BaseSeries {

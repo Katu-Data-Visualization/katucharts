@@ -6,9 +6,8 @@
 import { area as d3Area, curveMonotoneY } from 'd3-shape';
 import { scaleLinear } from 'd3-scale';
 import 'd3-transition';
-import { select } from 'd3-selection';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import type { InternalSeriesConfig } from '../../types/options';
 import { closestPointRange, pointSlotWidth } from '../cartesian/pointGeometry';
 import {
   ENTRY_DURATION,

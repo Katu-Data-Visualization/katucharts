@@ -3,7 +3,7 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { templateFormat, stripHtmlTags } from '../../utils/format';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
 import { ENTRY_DURATION, HOVER_DURATION, EASE_ENTRY, EASE_HOVER } from '../../core/animationConstants';
 import { createMapProjection, applyGlobeProjection, isGlobeProjection, pointLonLat } from './mapProjection';
 

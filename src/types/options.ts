@@ -1199,8 +1199,6 @@ export interface KatuChartsOptions {
   tooltip?: TooltipOptions;
   legend?: LegendOptions;
   plotOptions?: PlotOptions;
-  /** Angular pane of a polar chart. Gauges read `series[].pane`. */
-  pane?: PaneOptions;
   credits?: CreditsOptions;
   exporting?: ExportingOptions;
   loading?: LoadingOptions;
@@ -1222,7 +1220,7 @@ export interface KatuChartsOptions {
   /** Top-level map options (also accepted on the map series). */
   mapNavigation?: MapNavigationOptions;
   mapView?: MapViewOptions;
-  /** Dial or polar pane shared by the chart's gauge and polar series. */
+  /** Dial or polar pane shared by the chart's gauge and polar series; `series[].pane` refines it. */
   pane?: PaneOptions | PaneOptions[];
 }
 

@@ -5,7 +5,6 @@
  * grouping/groupPadding/pointPadding, data labels, and animated updates.
  */
 
-import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries, resolveDashArray, staggerDelay } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, BorderRadiusOptions } from '../../types/options';

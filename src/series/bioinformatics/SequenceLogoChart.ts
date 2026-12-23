@@ -6,7 +6,7 @@
 
 import 'd3-transition';
 import { BaseSeries, staggerDelay } from '../BaseSeries';
-import type { InternalSeriesConfig, PointOptions } from '../../types/options';
+import type { InternalSeriesConfig } from '../../types/options';
 import {
   ENTRY_DURATION,
   ENTRY_STAGGER_PER_ITEM,

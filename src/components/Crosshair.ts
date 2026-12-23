@@ -1,6 +1,7 @@
 import { Selection } from 'd3-selection';
 import type { CrosshairOptions, PlotArea } from '../types/options';
 import { EventBus } from '../core/EventBus';
+import { resolveDashArray } from '../utils/dash';
 
 export class Crosshair {
   private xLine: Selection<SVGLineElement, unknown, null, undefined> | null = null;
@@ -24,7 +25,7 @@ export class Crosshair {
 
     if (xConfig) {
       const opts = typeof xConfig === 'object' ? xConfig : {};
-      const dashArray = this.getDashArray(opts.dashStyle);
+      const dashArray = resolveDashArray(opts.dashStyle);
 
       this.xLine = plotGroup.append('line')
         .attr('class', `katucharts-crosshair-x${opts.className ? ' ' + opts.className : ''}`)
@@ -46,7 +47,7 @@ export class Crosshair {
 
     if (yConfig) {
       const opts = typeof yConfig === 'object' ? yConfig : {};
-      const dashArray = this.getDashArray(opts.dashStyle);
+      const dashArray = resolveDashArray(opts.dashStyle);
 
       this.yLine = plotGroup.append('line')
         .attr('class', `katucharts-crosshair-y${opts.className ? ' ' + opts.className : ''}`)
@@ -120,17 +121,6 @@ export class Crosshair {
     if (this.yLine) this.yLine.style('display', 'none');
     if (this.xLabel) this.xLabel.style('display', 'none');
     if (this.yLabel) this.yLabel.style('display', 'none');
-  }
-
-  private getDashArray(style?: string): string {
-    if (!style) return 'none';
-    const map: Record<string, string> = {
-      'Solid': 'none', 'ShortDash': '6,2', 'ShortDot': '2,2',
-      'ShortDashDot': '6,2,2,2', 'Dot': '2,6', 'Dash': '8,6',
-      'LongDash': '16,6', 'DashDot': '8,6,2,6', 'LongDashDot': '16,6,2,6',
-      'LongDashDotDot': '16,6,2,6,2,6',
-    };
-    return map[style] || 'none';
   }
 
   private createLabel(

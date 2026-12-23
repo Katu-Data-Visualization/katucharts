@@ -1,5 +1,5 @@
 import { Selection } from 'd3-selection';
-import type { DataLabelOptions, PointOptions, PlotArea } from '../types/options';
+import type { DataLabelOptions, PointOptions } from '../types/options';
 import type { AxisInstance } from '../axis/Axis';
 import { templateFormat, stripHtmlTags } from '../utils/format';
 import { correctFloat } from '../utils/math';

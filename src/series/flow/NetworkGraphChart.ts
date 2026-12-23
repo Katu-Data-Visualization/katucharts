@@ -17,6 +17,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { resolveDashArray } from '../../utils/dash';
 
 /** Above this many nodes, label overlap relaxation is skipped (it is O(n²) per tick). */
 const MAX_DECLUTTER_NODES = 300;
@@ -255,7 +256,7 @@ export class NetworkGraphChart extends BaseSeries {
       .attr('y2', (d: any) => d.target.y)
       .attr('stroke', (d: any) => d.color ?? linkColor)
       .attr('stroke-width', baseLinkWidth)
-      .attr('stroke-dasharray', (d: any) => this.getDashArray(d.dashStyle ?? linkDashStyle));
+      .attr('stroke-dasharray', (d: any) => resolveDashArray(d.dashStyle ?? linkDashStyle));
 
     if (animate) {
       linkLines.attr('stroke-opacity', 0)
@@ -460,17 +461,6 @@ export class NetworkGraphChart extends BaseSeries {
     labels
       .attr('x', (d: any) => d.x)
       .attr('y', (d: any) => d.y - 14);
-  }
-
-  private getDashArray(style?: string): string {
-    if (!style) return 'none';
-    const map: Record<string, string> = {
-      'Solid': 'none', 'ShortDash': '6,2', 'ShortDot': '2,2',
-      'ShortDashDot': '6,2,2,2', 'Dot': '2,6', 'Dash': '8,6',
-      'LongDash': '16,6', 'DashDot': '8,6,2,6', 'LongDashDot': '16,6,2,6',
-      'LongDashDotDot': '16,6,2,6,2,6',
-    };
-    return map[style] || 'none';
   }
 
   private buildGraph() {

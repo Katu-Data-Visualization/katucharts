@@ -1,7 +1,6 @@
 import { arc as d3Arc } from 'd3-shape';
 import { scaleLinear } from 'd3-scale';
 import { interpolate } from 'd3-interpolate';
-import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, GaugeDialOptions, GaugePivotOptions, PaneOptions, PlotBandOptions } from '../../types/options';
@@ -14,6 +13,7 @@ import {
   EASE_ENTRY,
   EASE_HOVER,
 } from '../../core/animationConstants';
+import { resolvePercent } from '../../utils/geometry';
 
 export class GaugeChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
@@ -91,8 +91,8 @@ export class GaugeChart extends BaseSeries {
     const dialBorderWidth = dialCfg.borderWidth ?? 0;
     const dialBaseWidth = dialCfg.baseWidth ?? 8;
     const dialTopWidth = dialCfg.topWidth ?? 1;
-    const dialRadius = this.resolvePercent(dialCfg.radius ?? '80%', radius);
-    const dialRearLength = this.resolvePercent(dialCfg.rearLength ?? '15%', radius);
+    const dialRadius = resolvePercent(dialCfg.radius ?? '80%', radius);
+    const dialRearLength = resolvePercent(dialCfg.rearLength ?? '15%', radius);
 
     const needleTipAngle = needleAngle - Math.PI / 2;
     const tipX = dialRadius * Math.cos(needleTipAngle);
@@ -203,8 +203,8 @@ export class GaugeChart extends BaseSeries {
       : [];
 
     for (const bg of backgrounds) {
-      const outerR = this.resolvePercent(bg.outerRadius ?? '100%', radius);
-      const innerR = this.resolvePercent(bg.innerRadius ?? '0%', radius);
+      const outerR = resolvePercent(bg.outerRadius ?? '100%', radius);
+      const innerR = resolvePercent(bg.innerRadius ?? '0%', radius);
 
       const bgArc = d3Arc<any>()
         .innerRadius(innerR)
@@ -346,14 +346,6 @@ export class GaugeChart extends BaseSeries {
       .attr('font-weight', 'bold')
       .attr('fill', dlColor)
       .text(labelText);
-  }
-
-  private resolvePercent(value: string | number, total: number): number {
-    if (typeof value === 'number') return value;
-    if (typeof value === 'string' && value.endsWith('%')) {
-      return (parseFloat(value) / 100) * total;
-    }
-    return parseFloat(value) || 0;
   }
 
   getDataExtents() {
@@ -569,8 +561,8 @@ export class SolidGaugeChart extends BaseSeries {
       : [];
 
     for (const bg of backgrounds) {
-      const outerR = this.resolvePercent(bg.outerRadius ?? '100%', radius);
-      const innerBgR = this.resolvePercent(bg.innerRadius ?? '0%', radius);
+      const outerR = resolvePercent(bg.outerRadius ?? '100%', radius);
+      const innerBgR = resolvePercent(bg.innerRadius ?? '0%', radius);
 
       const bgArc = d3Arc<any>()
         .innerRadius(innerBgR)
@@ -678,14 +670,6 @@ export class SolidGaugeChart extends BaseSeries {
       .attr('font-weight', 'bold')
       .attr('fill', dlColor)
       .text(labelText);
-  }
-
-  private resolvePercent(value: string | number, total: number): number {
-    if (typeof value === 'number') return value;
-    if (typeof value === 'string' && value.endsWith('%')) {
-      return (parseFloat(value) / 100) * total;
-    }
-    return parseFloat(value) || 0;
   }
 
   getDataExtents() {

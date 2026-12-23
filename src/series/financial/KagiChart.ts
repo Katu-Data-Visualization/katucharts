@@ -3,7 +3,7 @@
  * through thick (yang) and thin (yin) lines based on shoulder/waist breakouts.
  */
 
-import { BaseSeries, staggerDelay } from '../BaseSeries';
+import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import {
   ENTRY_DURATION,

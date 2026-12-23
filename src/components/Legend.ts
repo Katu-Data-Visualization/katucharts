@@ -1,5 +1,5 @@
 import { Selection } from 'd3-selection';
-import type { LegendOptions, PlotArea } from '../types/options';
+import type { LegendOptions } from '../types/options';
 import { EventBus } from '../core/EventBus';
 import { templateFormat, stripHtmlTags } from '../utils/format';
 import type { BaseSeries } from '../series/BaseSeries';
