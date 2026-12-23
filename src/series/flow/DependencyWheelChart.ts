@@ -1,9 +1,9 @@
-import { chord } from 'd3-chord';
 import { arc as d3Arc } from 'd3-shape';
 import { interpolate } from 'd3-interpolate';
 import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
+import { isNodeId, linkWeight } from './linkData';
 import type { InternalSeriesConfig, SankeyNodeOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 import {
@@ -13,6 +13,23 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 
+/** Above this many ribbons only the ribbons themselves are drawn: no edge tints, hit areas or sweeps. */
+const MAX_DECORATED_RIBBONS = 500;
+
+interface WheelEnd {
+  index: number;
+  startAngle: number;
+  endAngle: number;
+  value: number;
+}
+
+interface WheelLink {
+  source: WheelEnd;
+  target: WheelEnd;
+}
+
+type WheelLayout = WheelLink[] & { groups: WheelEnd[] };
+
 export class DependencyWheelChart extends BaseSeries {
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -20,7 +37,6 @@ export class DependencyWheelChart extends BaseSeries {
 
   render(): void {
     const { plotArea, colors } = this.context;
-    const animate = this.context.animate;
     const cfg = this.config as any;
     const labelType: 'max' | 'medium' | 'small' = cfg.labelType ?? 'max';
     const baseFlowDur = ENTRY_DURATION * 2;
@@ -74,16 +90,22 @@ export class DependencyWheelChart extends BaseSeries {
     const outerRadius = Math.max(40, maxDim / 2 - 2);
     const innerRadius = outerRadius - nodeWidth;
 
-    const { matrix, names, nodeColors } = this.buildMatrix();
+    const { links, names, nodeColors } = this.buildLinks();
     if (names.length === 0) return;
 
     const nodePadding = cfg.nodePadding ?? 2;
     let padAngle = nodePadding / (outerRadius > 0 ? outerRadius : 1);
     padAngle = Math.min(padAngle, Math.PI / Math.max(3, names.length));
-    const chordGen = chord().padAngle(padAngle).sortSubgroups(null as any);
-    const chords = chordGen(matrix);
-    this.normalizeChordWidths(chords);
-    this.sortChordEndpoints(chords);
+    const isLarge = links.length > MAX_DECORATED_RIBBONS;
+    /** With this many nodes the gaps would take half the ring. */
+    if (isLarge && cfg.nodePadding === undefined) padAngle /= 5;
+    const chords = this.layoutWheel(links, names.length, padAngle);
+    const animate = this.context.animate && !isLarge;
+    const neighbours = names.map(() => new Set<number>());
+    for (const { source, target } of chords) {
+      neighbours[source.index].add(target.index);
+      neighbours[target.index].add(source.index);
+    }
 
     const arcGen = d3Arc<any>()
       .innerRadius(innerRadius)
@@ -203,7 +225,7 @@ export class DependencyWheelChart extends BaseSeries {
 
       const edgeOverlay = g.append('g').attr('class', 'katucharts-chord-edges')
         .attr('opacity', linkOpacity);
-      (chords as any[]).forEach((d: any, i: number) => {
+      if (!isLarge) (chords as any[]).forEach((d: any, i: number) => {
         const srcColor = getNodeColor(d.source.index);
         const tgtColor = getNodeColor(d.target.index);
         if (srcColor === tgtColor) return;
@@ -463,7 +485,8 @@ export class DependencyWheelChart extends BaseSeries {
     };
 
     const arcBorderColor = cfg.borderColor ?? this.autoBorderColor();
-    const arcBorderWidth = cfg.borderWidth ?? 1;
+    /** A border on slivers thinner than itself would hide them. */
+    const arcBorderWidth = cfg.borderWidth ?? (2 * Math.PI * outerRadius / names.length < 4 ? 0 : 1);
 
     const arcs = g.selectAll('.katucharts-chord-arc')
       .data(arcsData)
@@ -500,11 +523,7 @@ export class DependencyWheelChart extends BaseSeries {
         arcs.attr('opacity', 1);
         arcs.filter((o: any) => o !== d)
           .transition('highlight').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', (a: any) => {
-            const connected = chords.some((r: any) =>
-              (r.source.index === d.index && r.target.index === a.index) ||
-              (r.target.index === d.index && r.source.index === a.index)
-            );
-            return connected ? 1 : 0.3;
+            return neighbours[d.index].has(a.index) ? 1 : 0.3;
           });
         labels.filter((l: any) => l.index === d.index)
           .transition('label').duration(HOVER_DURATION).ease(EASE_HOVER).attr('opacity', 1);
@@ -545,7 +564,7 @@ export class DependencyWheelChart extends BaseSeries {
         if (hoveredRibbon) {
           this.fireLinkClick(buildRibbonPoint(hoveredRibbon), chords.indexOf(hoveredRibbon), event);
         } else {
-          const nodeOptions = ((this.config as any).nodes || []).find((n: any) => n.id === names[d.index]);
+          const nodeOptions = ((this.config as any).nodes || []).find((n: any) => String(n.id) === names[d.index]);
           this.firePointClick({ ...(nodeOptions || {}), id: names[d.index], name: nodeOptions?.name || names[d.index], y: d.value, sum: d.value }, d.index, event);
         }
       });
@@ -553,7 +572,7 @@ export class DependencyWheelChart extends BaseSeries {
     g.append('g')
       .attr('class', 'katucharts-chord-hitareas')
       .selectAll('.katucharts-chord-hitarea')
-      .data(chords)
+      .data(isLarge ? [] : chords)
       .join('path')
       .attr('class', 'katucharts-chord-hitarea')
       .attr('d', (d: any) => ribbonPath(d))
@@ -837,7 +856,7 @@ export class DependencyWheelChart extends BaseSeries {
         });
 
       labels = labelsGroup.selectAll('.katucharts-chord-label')
-        .data(infos)
+        .data(isLarge ? infos.filter((l: any) => l.visible) : infos)
         .join('text')
         .attr('class', 'katucharts-chord-label')
         .attr('text-anchor', (l: any) => l.isRight ? 'start' : 'end')
@@ -970,132 +989,101 @@ export class DependencyWheelChart extends BaseSeries {
     return typeof val === 'number' ? val : parseFloat(val) || total / 2;
   }
 
-  private normalizeChordWidths(chords: any): void {
-    const groups = chords.groups;
-    if (groups.length === 0) return;
-
-    let maxDensity = 0;
-    for (const g of groups) {
-      const span = g.endAngle - g.startAngle;
-      if (span > 0 && g.value > 0) {
-        maxDensity = Math.max(maxDensity, g.value / span);
-      }
-    }
-    if (maxDensity === 0) return;
-
-    for (const group of groups) {
-      const endpoints: Array<{ ref: any; value: number }> = [];
-      for (const c of chords as any[]) {
-        if (c.source.index === group.index)
-          endpoints.push({ ref: c.source, value: c.source.value });
-        if (c.target.index === group.index)
-          endpoints.push({ ref: c.target, value: c.target.value });
-      }
-      if (endpoints.length === 0) continue;
-      endpoints.sort((a, b) => a.ref.startAngle - b.ref.startAngle);
-
-      const groupSpan = group.endAngle - group.startAngle;
-      const totalDataWidth = endpoints.reduce((s, e) => s + e.value / maxDensity, 0);
-      const remainingGap = Math.max(0, groupSpan - totalDataWidth);
-      const gapEach = remainingGap / (endpoints.length + 1);
-
-      let angle = group.startAngle + gapEach;
-      for (const ep of endpoints) {
-        const width = ep.value / maxDensity;
-        ep.ref.startAngle = angle;
-        ep.ref.endAngle = angle + width;
-        angle += width + gapEach;
-      }
-    }
-  }
-
-  private sortChordEndpoints(chords: any): void {
-    const groups = chords.groups;
+  /**
+   * Every link takes the same angle per unit of weight at both of its ends, so a
+   * node's arc is the total of what flows in and out of it. A link from a node to
+   * itself has both ends on the same stretch of the arc.
+   */
+  private layoutWheel(links: { from: number; to: number; value: number }[], nodeCount: number, padAngle: number): WheelLayout {
     const TWO_PI = 2 * Math.PI;
-
-    for (const group of groups) {
-      const endpoints: Array<{ chord: any; side: 'source' | 'target'; partnerMid: number; width: number }> = [];
-      const getRef = (ep: any) => ep.side === 'source' ? ep.chord.source : ep.chord.target;
-
-      for (const c of chords as any[]) {
-        if (c.source.index === group.index) {
-          const partner = groups[c.target.index];
-          endpoints.push({ chord: c, side: 'source',
-            partnerMid: (partner.startAngle + partner.endAngle) / 2,
-            width: c.source.endAngle - c.source.startAngle });
-        }
-        if (c.target.index === group.index) {
-          const partner = groups[c.source.index];
-          endpoints.push({ chord: c, side: 'target',
-            partnerMid: (partner.startAngle + partner.endAngle) / 2,
-            width: c.target.endAngle - c.target.startAngle });
-        }
-      }
-
-      if (endpoints.length <= 1) continue;
-
-      const groupSpan = group.endAngle - group.startAngle;
-      const totalWidth = endpoints.reduce((s, e) => s + e.width, 0);
-      const totalGap = Math.max(0, groupSpan - totalWidth);
-      const gapEach = totalGap / (endpoints.length + 1);
-
-      const groupEnd = group.endAngle;
-      endpoints.sort((a, b) => {
-        const aAng = ((a.partnerMid - groupEnd) % TWO_PI + TWO_PI) % TWO_PI;
-        const bAng = ((b.partnerMid - groupEnd) % TWO_PI + TWO_PI) % TWO_PI;
-        return bAng - aAng;
-      });
-
-      let angle = group.startAngle + gapEach;
-      for (const ep of endpoints) {
-        const ref = getRef(ep);
-        ref.startAngle = angle;
-        ref.endAngle = angle + ep.width;
-        angle += ep.width + gapEach;
-      }
+    const totals = new Array<number>(nodeCount).fill(0);
+    for (const { from, to, value } of links) {
+      totals[from] += value;
+      if (to !== from) totals[to] += value;
     }
+    const total = totals.reduce((sum, v) => sum + v, 0);
+    const perUnit = total > 0 ? Math.max(0, TWO_PI - padAngle * nodeCount) / total : 0;
+    const gap = total > 0 ? padAngle : TWO_PI / nodeCount;
+
+    let angle = 0;
+    const groups = totals.map((value, index): WheelEnd => {
+      const startAngle = angle;
+      const endAngle = startAngle + value * perUnit;
+      angle = endAngle + gap;
+      return { index, startAngle, endAngle, value };
+    });
+
+    const ends: { end: WheelEnd; partner: WheelEnd }[][] = groups.map(() => []);
+    const wheel = [] as unknown as WheelLayout;
+    for (const { from, to, value } of links) {
+      const source = { index: from, startAngle: 0, endAngle: 0, value };
+      const target = to === from ? source : { index: to, startAngle: 0, endAngle: 0, value };
+      wheel.push({ source, target });
+      ends[from].push({ end: source, partner: groups[to] });
+      if (to !== from) ends[to].push({ end: target, partner: groups[from] });
+    }
+    wheel.groups = groups;
+
+    /** Ends are ordered around the arc by where they lead, which keeps ribbons from crossing at the rim. */
+    groups.forEach((group, i) => {
+      const turnTo = (node: WheelEnd): number =>
+        (((node.startAngle + node.endAngle) / 2 - group.endAngle) % TWO_PI + TWO_PI) % TWO_PI;
+      ends[i].sort((a, b) => turnTo(b.partner) - turnTo(a.partner));
+      let at = group.startAngle;
+      for (const { end } of ends[i]) {
+        end.startAngle = at;
+        at += end.value * perUnit;
+        end.endAngle = at;
+      }
+    });
+    return wheel;
   }
 
   /**
-   * Ribbons aggregate both directions of a pair, so the clicked link is matched
-   * back to its source data point (either direction) to expose its own options
-   * and click handler.
+   * A ribbon carries every row with the same source and target, so the clicked
+   * link is matched back to its source row to expose that row's own options and
+   * click handler.
    */
   private fireLinkClick(point: any, fallbackIndex: number, event: MouseEvent): void {
-    const idx = this.data.findIndex((p: any) =>
-      (p.from === point.from && p.to === point.to) || (p.from === point.to && p.to === point.from));
+    const idx = this.data.findIndex((p: any) => String(p.from) === point.from && String(p.to) === point.to);
     const original = idx >= 0 ? this.data[idx] : null;
     this.firePointClick({ ...point, ...(original || {}) }, idx >= 0 ? idx : fallbackIndex, event);
   }
 
-  private buildMatrix(): { matrix: number[][]; names: string[]; nodeColors: (string | undefined)[] } {
+  private buildLinks(): {
+    links: { from: number; to: number; value: number }[];
+    names: string[];
+    nodeColors: (string | undefined)[];
+  } {
     const configNodes: SankeyNodeOptions[] = (this.config as any).nodes || [];
-    const nodeColorMap = new Map<string, string>();
-    for (const n of configNodes) {
-      if (n.color) nodeColorMap.set(n.id, n.color);
-    }
+    const nodeColorMap = new Map(configNodes.map(n => [String(n.id), n.color]));
 
-    const nameSet = new Set<string>();
-    for (const d of this.data) {
-      if ((d as any).from) nameSet.add((d as any).from);
-      if ((d as any).to) nameSet.add((d as any).to);
-    }
-    const names = Array.from(nameSet);
-    const nameIndex = new Map(names.map((n, i) => [n, i]));
-    const matrix = Array.from({ length: names.length }, () => new Array(names.length).fill(0));
-
-    for (const d of this.data) {
-      const from = nameIndex.get((d as any).from);
-      const to = nameIndex.get((d as any).to);
-      if (from !== undefined && to !== undefined) {
-        const w = d.y ?? (d as any).weight ?? 1;
-        matrix[from][to] += w;
+    const names: string[] = [];
+    const nameIndex = new Map<string, number>();
+    const indexOf = (id: string | number): number => {
+      const name = String(id);
+      let index = nameIndex.get(name);
+      if (index === undefined) {
+        index = names.push(name) - 1;
+        nameIndex.set(name, index);
       }
+      return index;
+    };
+
+    const byPair = new Map<string, { from: number; to: number; value: number }>();
+    for (const d of this.data) {
+      const { from, to } = d as any;
+      if (!isNodeId(from) || !isNodeId(to)) continue;
+      const pair = { from: indexOf(from), to: indexOf(to), value: 0 };
+      const weight = linkWeight(d);
+      if (!(weight > 0)) continue;
+      const key = `${pair.from},${pair.to}`;
+      const link = byPair.get(key) ?? pair;
+      link.value += weight;
+      byPair.set(key, link);
     }
 
-    const nodeColors = names.map(n => nodeColorMap.get(n));
-
-    return { matrix, names, nodeColors };
+    return { links: Array.from(byPair.values()), names, nodeColors: names.map(n => nodeColorMap.get(n)) };
   }
 
   getDataExtents() {

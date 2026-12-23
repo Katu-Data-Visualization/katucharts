@@ -28,6 +28,11 @@ export function cellValue(d: any): number | null | undefined {
   return d.value !== undefined ? d.value : d.z !== undefined ? d.z : d.y;
 }
 
+/** Row of a heatmap cell: `yCategory` when the point keeps its value in `y`. */
+export function heatmapRow(d: any): number | string {
+  return typeof d.yCategory === 'number' ? d.yCategory : d.y ?? 0;
+}
+
 /** The color axis is part of the legend, so disabling the legend removes it, as in Highcharts. */
 export function isHeatmapColorAxisShown(legend: { enabled?: boolean } | undefined, cfg: ColorAxisOptions | undefined): boolean {
   return legend?.enabled !== false && cfg?.labels?.enabled !== false;

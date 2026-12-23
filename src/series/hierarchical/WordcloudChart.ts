@@ -6,7 +6,6 @@
 
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR } from '../../utils/chartText';
 import { ENTRY_DURATION, EASE_ENTRY } from '../../core/animationConstants';
 
 interface WordDatum {
@@ -49,9 +48,11 @@ export class WordcloudChart extends BaseSeries {
     const fontFamily = (this.config.dataLabels?.style?.fontFamily as string) || 'sans-serif';
     const textColor = this.config.dataLabels?.color
       || (this.config.dataLabels?.style?.color as string)
-      || DEFAULT_CHART_TEXT_COLOR;
+      || this.autoLabelColor();
 
-    const sorted = [...raw]
+    /** `[name, weight]` rows arrive with the weight in `y`. */
+    const sorted = raw
+      .map(w => (w && w.weight === undefined ? { ...w, weight: w.value ?? w.y } : w))
       .filter(w => w && w.name && typeof w.weight === 'number' && w.weight > 0)
       .sort((a, b) => b.weight - a.weight);
 

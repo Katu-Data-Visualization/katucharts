@@ -10,7 +10,8 @@ import { hierarchy, cluster } from 'd3-hierarchy';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions } from '../../types/options';
-import { DEFAULT_CHART_TEXT_COLOR, DEFAULT_CHART_TEXT_SIZE } from '../../utils/chartText';
+import { cellValue } from '../../utils/colorAxis';
+import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth, parseFontSizePx } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -18,6 +19,8 @@ import {
   EASE_HOVER,
 } from '../../core/animationConstants';
 import { arrayMin, arrayMax } from '../../utils/math';
+
+const LABEL_PX = parseFontSizePx(DEFAULT_CHART_TEXT_SIZE);
 
 interface DendrogramNode {
   children?: DendrogramNode[];
@@ -46,15 +49,16 @@ export class ClusteredHeatmapChart extends BaseSeries {
     const dendroColor = this.config.dendrogramColor ?? '#666';
     const dendroLineWidth = this.config.dendrogramLineWidth ?? 1;
 
+    const { labelWidth, labelHeight } = this.measureLabels();
     const heatmapArea = {
       x: dendroRowWidth,
       y: dendroColHeight,
-      width: plotArea.width - dendroRowWidth,
-      height: plotArea.height - dendroColHeight,
+      width: plotArea.width - dendroRowWidth - labelWidth,
+      height: plotArea.height - dendroColHeight - labelHeight,
     };
 
-    const values = data.map(d => (d as any).value ?? d.z ?? d.y ?? 0)
-      .filter(v => v !== null && v !== undefined);
+    const values = data.map(d => cellValue(d))
+      .filter((v): v is number => v !== null && v !== undefined);
     const minVal = this.config.min ?? (values.length > 0 ? arrayMin(values, Infinity) : 0);
     const maxVal = this.config.max ?? (values.length > 0 ? arrayMax(values, -Infinity) : 1);
     const nullColor = this.config.nullColor ?? '#e4e4e4';
@@ -111,7 +115,7 @@ export class ClusteredHeatmapChart extends BaseSeries {
     for (const d of data) {
       const xi = xIndex.get(d.x ?? 0) ?? 0;
       const yi = yIndex.get(d.y ?? 0) ?? 0;
-      const val = (d as any).value ?? d.z ?? d.y ?? null;
+      const val = cellValue(d) ?? null;
       const fillColor = d.color || (val !== null ? colorScale(val) : nullColor);
 
       const cell = cellsGroup.append('rect')
@@ -180,9 +184,9 @@ export class ClusteredHeatmapChart extends BaseSeries {
       .attr('d', (d: any) => {
         const s = d.source;
         const t = d.target;
-        const sx = width - 5 - s.y;
+        const sx = 5 + s.y;
         const sy = s.x;
-        const tx = width - 5 - t.y;
+        const tx = 5 + t.y;
         const ty = t.x;
         return `M${tx},${ty}H${sx}V${sy}`;
       })
@@ -221,9 +225,9 @@ export class ClusteredHeatmapChart extends BaseSeries {
         const s = d.source;
         const t = d.target;
         const sx = s.x;
-        const sy = height - 5 - s.y;
+        const sy = 5 + s.y;
         const tx = t.x;
-        const ty = height - 5 - t.y;
+        const ty = 5 + t.y;
         return `M${tx},${ty}V${sy}H${sx}`;
       })
       .attr('fill', 'none')
@@ -235,6 +239,19 @@ export class ClusteredHeatmapChart extends BaseSeries {
         .transition().duration(duration).ease(EASE_ENTRY)
         .attr('opacity', 1);
     }
+  }
+
+  /** Room for the labels right of and below the cells; long names take at most a third of the plot. */
+  private measureLabels(): { labelWidth: number; labelHeight: number } {
+    if (this.config.showLabels === false) return { labelWidth: 0, labelHeight: 0 };
+    const { plotArea } = this.context;
+    const xLabels = (this.config.xLabels as string[] | undefined) ?? [];
+    const yLabels = (this.config.yLabels as string[] | undefined) ?? [];
+    const widest = yLabels.reduce((w, label) => Math.max(w, measureTextWidth(String(label), LABEL_PX)), 0);
+    return {
+      labelWidth: yLabels.length > 0 ? Math.min(Math.ceil(widest) + 8, plotArea.width / 3) : 0,
+      labelHeight: xLabels.length > 0 ? LABEL_PX + 6 : 0,
+    };
   }
 
   private renderLabels(
@@ -255,12 +272,13 @@ export class ClusteredHeatmapChart extends BaseSeries {
           .attr('y', area.y + area.height + 12)
           .attr('text-anchor', 'middle')
           .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
-          .attr('fill', DEFAULT_CHART_TEXT_COLOR)
+          .attr('fill', this.autoLabelColor())
           .text(xLabels[i]);
       }
     }
 
     const yLabels = this.config.yLabels as string[] | undefined;
+    const plotRight = this.context.plotArea.width;
     if (yLabels) {
       for (let i = 0; i < Math.min(yLabels.length, yValues.length); i++) {
         labelsGroup.append('text')
@@ -269,8 +287,9 @@ export class ClusteredHeatmapChart extends BaseSeries {
           .attr('text-anchor', 'start')
           .attr('dominant-baseline', 'central')
           .attr('font-size', DEFAULT_CHART_TEXT_SIZE)
-          .attr('fill', DEFAULT_CHART_TEXT_COLOR)
-          .text(yLabels[i]);
+          .attr('fill', this.autoLabelColor())
+          .text(fitTextToWidth(String(yLabels[i]), plotRight - area.x - area.width - 5, LABEL_PX))
+          .append('title').text(yLabels[i]);
       }
     }
   }

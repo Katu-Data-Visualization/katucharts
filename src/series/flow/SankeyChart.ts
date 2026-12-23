@@ -2,6 +2,7 @@ import { sankey, sankeyLinkHorizontal, sankeyLeft, sankeyJustify } from 'd3-sank
 import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
+import { isNodeId, linkWeight } from './linkData';
 import type { InternalSeriesConfig, SankeyNodeOptions, SankeyLevelOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth } from '../../utils/chartText';
 import { arrayMax } from '../../utils/math';
@@ -422,12 +423,12 @@ export class SankeyChart extends BaseSeries {
           .join('stop')
           .attr('offset', (s: any) => s.offset)
           .attr('stop-color', (s: any) => s.color);
-        select(this).attr(useRibbonLinks ? 'fill' : 'stroke', `url(#${gradId})`);
+        select(this).attr(useRibbonLinks ? 'fill' : 'stroke', d._point?.color || `url(#${gradId})`);
       });
     } else if (linkColorMode === 'to') {
-      linkPaths.attr(useRibbonLinks ? 'fill' : 'stroke', (d: any) => getTargetColor(d));
+      linkPaths.attr(useRibbonLinks ? 'fill' : 'stroke', (d: any) => d._point?.color || getTargetColor(d));
     } else {
-      linkPaths.attr(useRibbonLinks ? 'fill' : 'stroke', (d: any) => getSourceColor(d));
+      linkPaths.attr(useRibbonLinks ? 'fill' : 'stroke', (d: any) => d._point?.color || getSourceColor(d));
     }
 
     if (animate && !isUltraNarrow) {
@@ -1079,19 +1080,19 @@ export class SankeyChart extends BaseSeries {
     const configNodes: SankeyNodeOptions[] = (this.config as any).nodes || [];
 
     for (const n of configNodes) {
-      nodeMap.set(n.id, { id: n.id, name: n.name || n.id, color: n.color, column: n.column, offset: n.offset, _options: n });
+      nodeMap.set(String(n.id), { id: n.id, name: n.name || String(n.id), color: n.color, column: n.column, offset: n.offset, _options: n });
     }
 
+    const nodeId = (id: any): any => {
+      if (!nodeMap.has(String(id))) nodeMap.set(String(id), { id, name: String(id) });
+      return nodeMap.get(String(id)).id;
+    };
     for (const d of this.data) {
-      const from = (d as any).from;
-      const to = (d as any).to;
-      const rawWeight = d.y ?? (d as any).weight ?? 1;
-      const weight = Math.max(0, rawWeight);
+      const { from, to } = d as any;
+      const weight = Math.max(0, linkWeight(d));
 
-      if (from && to && from !== to && weight > 0) {
-        if (!nodeMap.has(from)) nodeMap.set(from, { id: from, name: from });
-        if (!nodeMap.has(to)) nodeMap.set(to, { id: to, name: to });
-        links.push({ source: from, target: to, value: weight, _point: d });
+      if (isNodeId(from) && isNodeId(to) && String(from) !== String(to) && weight > 0) {
+        links.push({ source: nodeId(from), target: nodeId(to), value: weight, _point: d });
       }
     }
 

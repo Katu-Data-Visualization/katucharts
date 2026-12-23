@@ -9,6 +9,8 @@ import type {
 import { defaultOptions } from '../options/defaults';
 import { NO_AXES_TYPES } from './chartTypes';
 import { deepMerge } from '../utils/deepMerge';
+import { ganttRow } from '../utils/ganttRows';
+import { heatmapRow } from '../utils/colorAxis';
 import { getPalette, getTheme } from '../utils/color';
 import { LicenseManager } from '../license/LicenseManager';
 import { expandIndicatorSeries } from '../indicators/expandIndicators';
@@ -68,6 +70,7 @@ export class OptionsParser {
     const merged = this.mergeWithDefaults(userOptions, themeFragment);
     const normalized = this.normalize(merged, livePoints);
     this.hideRowPositionLabels(normalized, userOptions);
+    this.applySeriesAxisDefaults(normalized, userOptions);
     return this.toInternal(normalized);
   }
 
@@ -108,6 +111,35 @@ export class OptionsParser {
       ax.labels = { ...ax.labels, enabled: false };
       ax.tickLength = 0;
     });
+  }
+
+  /**
+   * Axis defaults that depend on the series drawn on it: a heatmap fills its
+   * numeric axes edge to edge, and gantt rows with categories run top down.
+   * Whatever the user configured stays.
+   */
+  private applySeriesAxisDefaults(options: KatuChartsOptions, userOptions: KatuChartsOptions): void {
+    const asList = (a: unknown): any[] => (Array.isArray(a) ? a : a ? [a] : []);
+    for (const key of ['xAxis', 'yAxis'] as const) {
+      const userAxes = asList(userOptions[key]);
+      const globalAxes = asList(this.globals[key]);
+      asList(options[key]).forEach((ax, i) => {
+        if (!ax) return;
+        const series = (options.series as any[]).filter(s => (typeof s[key] === 'number' ? s[key] : 0) === i);
+        const isOnly = (type: string): boolean => series.length > 0 && series.every(s => s.type === type);
+        let wanted: Record<string, unknown> = {};
+        if (isOnly('heatmap') && ax.type !== 'category') {
+          wanted = { startOnTick: false, endOnTick: false, minPadding: 0, maxPadding: 0 };
+        } else if (key === 'yAxis' && isOnly('gantt') && ax.type === 'category') {
+          wanted = { reversed: true };
+        }
+
+        const configured = [userAxes[i], globalAxes[Array.isArray(this.globals[key]) ? i : 0]];
+        for (const name of Object.keys(wanted)) {
+          if (configured.every(a => a?.[name] === undefined)) ax[name] = wanted[name];
+        }
+      });
+    }
   }
 
   /**
@@ -227,29 +259,22 @@ export class OptionsParser {
       }
     }
 
-    const hasPolar = !!(result.chart as any)?.polar;
     const chartTypeForPolar = result.chart?.type;
-    if (hasPolar && Array.isArray(result.series)) {
+    const isPolarType = chartTypeForPolar === 'polar' || chartTypeForPolar === 'radar';
+    if (((result.chart as any)?.polar || isPolarType) && Array.isArray(result.series)) {
       result.series = result.series.map(s => {
-        const originalType = s.type || chartTypeForPolar || 'line';
-        const isLineLike = !s.type || s.type === 'line' || s.type === 'spline';
-        const isLineFromChart = !s.type && (chartTypeForPolar === 'line' || chartTypeForPolar === 'spline');
-        const out: any = {
-          ...s,
-          type: isLineLike ? 'radar' : s.type,
-        };
-        if (s.type === 'line' || s.type === 'spline' || isLineFromChart) {
-          out._polarSubType = 'line';
-        } else if (originalType === 'column' || originalType === 'bar') {
-          out._polarSubType = 'column';
-        }
+        const originalType = (s.type || chartTypeForPolar || 'line') as string;
+        const subType = OptionsParser.POLAR_SUB_TYPES[originalType];
+        if (s.type ? !subType : isPolarType) return s;
+        const out: any = { ...s, type: 'radar' };
+        if (subType) out._polarSubType = subType;
         return out;
       });
     }
     const chartColorAxis = Array.isArray(result.colorAxis) ? result.colorAxis[0] : result.colorAxis;
     if (Array.isArray(result.series)) {
       result.series = result.series.map((s, i) => {
-        const normalized = this.normalizeSeries(s, hasPolar && (!s.type || s.type === 'line' || s.type === 'spline') ? 'radar' : chartType, result.plotOptions);
+        const normalized = this.normalizeSeries(s, chartType, result.plotOptions);
         if ((normalized.type === 'heatmap' || normalized.type === 'treemap') && chartColorAxis && !(normalized as any).colorAxis) {
           (normalized as any).colorAxis = chartColorAxis;
         }
@@ -508,6 +533,11 @@ export class OptionsParser {
    */
   private static readonly RANGE_TYPES = new Set(['arearange', 'areasplinerange', 'columnrange']);
 
+  /** How a cartesian series type is drawn when the chart is polar. */
+  private static readonly POLAR_SUB_TYPES: Record<string, 'line' | 'area' | 'column' | undefined> = {
+    line: 'line', spline: 'line', area: 'area', areaspline: 'area', column: 'column', bar: 'column',
+  };
+
   /**
    * Graph/flow series whose numeric-array shorthand maps onto from/to/value fields.
    */
@@ -765,24 +795,29 @@ export class OptionsParser {
    * absorbs unlabeled trailing points. Blank (zero-width) labels are used so the
    * padding stays invisible rather than printing stray index numbers.
    */
-  private padCategoryAxesToData(xAxis: InternalAxisConfig[], series: InternalSeriesConfig[]): void {
-    for (const ax of xAxis) {
-      if (!Array.isArray(ax.categories) || ax.categories.length === 0) continue;
+  private padCategoryAxesToData(axes: InternalAxisConfig[], series: InternalSeriesConfig[], isX: boolean): void {
+    for (const ax of axes) {
+      const own = series.filter(s => ((isX ? s._xAxisIndex : s._yAxisIndex) ?? 0) === ax.index
+        && (isX || s._internalType === 'heatmap' || s._internalType === 'gantt'));
+      /** Heatmap cells carry indices, so a category axis without names is labelled by index. */
+      const unnamed = ax.type === 'category' && !ax.categories?.length && own.length > 0
+        && own.every(s => s._internalType === 'heatmap' && !(isX && s._processedData?.some(p => p?.name !== undefined)));
+      if (!unnamed && (!Array.isArray(ax.categories) || ax.categories.length === 0)) continue;
+      const names = ax.categories ?? [];
       let maxIdx = -1;
-      for (const s of series) {
-        if ((s._xAxisIndex ?? 0) !== ax.index) continue;
+      for (const s of own) {
         const data = s._processedData as PointOptions[] | undefined;
         if (!Array.isArray(data)) continue;
-        for (const p of data) {
-          const x = (p as { x?: number }).x;
-          if (typeof x === 'number' && x > maxIdx) maxIdx = x;
-        }
+        data.forEach((p, i) => {
+          const pos = isX ? p.x : s._internalType === 'gantt' ? ganttRow(p, i, names) : heatmapRow(p);
+          if (typeof pos === 'number' && pos > maxIdx) maxIdx = pos;
+        });
       }
       const needed = Math.min(maxIdx + 1, 10000);
-      if (needed > ax.categories.length) {
-        const padded = ax.categories.slice();
+      if (needed > names.length) {
+        const padded = names.slice();
         for (let i = padded.length; i < needed; i++) {
-          padded.push('​'.repeat(i - ax.categories.length + 1));
+          padded.push(unnamed ? String(i) : '\u200B'.repeat(i - names.length + 1));
         }
         ax.categories = padded;
       }
@@ -832,7 +867,8 @@ export class OptionsParser {
       } as InternalSeriesConfig;
     });
 
-    this.padCategoryAxesToData(xAxis, series);
+    this.padCategoryAxesToData(xAxis, series, true);
+    this.padCategoryAxesToData(yAxis, series, false);
 
     const expandedSeries = expandIndicatorSeries(series);
 
@@ -851,6 +887,7 @@ export class OptionsParser {
       xAxis,
       yAxis,
       colorAxis: (options.colorAxis as any[]) || [],
+      pane: options.pane,
       series: expandedSeries,
       tooltip: options.tooltip || {},
       legend: { ...(options.legend || {}), _backgroundColor: options.chart?.backgroundColor } as any,

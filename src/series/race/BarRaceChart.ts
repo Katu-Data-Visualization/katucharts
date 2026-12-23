@@ -51,6 +51,7 @@ export class BarRaceChart extends BaseSeries {
   private maxEntries = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private playing = false;
+  private renderedData: unknown[] | null = null;
 
   private axisGroup!: Selection<SVGGElement, unknown, null, undefined>;
   private barsGroup!: Selection<SVGGElement, unknown, null, undefined>;
@@ -67,12 +68,15 @@ export class BarRaceChart extends BaseSeries {
   }
 
   processData(): void {
-    const raw = (this.config as any).data;
-    if (!Array.isArray(raw)) return;
+    super.processData();
+    this.buildKeyframes();
+  }
 
-    this.keyframes = raw.filter(
+  private buildKeyframes(): void {
+    this.keyframes = (this.data as unknown[]).filter(
       (f: any) => f && f.date && Array.isArray(f.values)
     ) as RaceKeyframe[];
+    this.colorMap.clear();
 
     const allNames = new Set<string>();
     this.maxEntries = 0;
@@ -96,6 +100,11 @@ export class BarRaceChart extends BaseSeries {
   }
 
   render(): void {
+    const sameData = this.data === this.renderedData;
+    const wasPlaying = this.playing;
+    this.teardownPlayback();
+    this.buildKeyframes();
+    this.renderedData = this.data;
     if (this.keyframes.length === 0) return;
 
     const { plotArea } = this.context;
@@ -127,10 +136,10 @@ export class BarRaceChart extends BaseSeries {
 
     this.renderControls();
 
-    this.currentFrameIndex = 0;
-    this.renderFrame(0, false);
+    this.currentFrameIndex = sameData ? Math.min(this.currentFrameIndex, this.keyframes.length - 1) : 0;
+    this.renderFrame(this.currentFrameIndex, false);
 
-    if (cfg.autoPlay !== false) {
+    if (sameData ? wasPlaying : cfg.autoPlay !== false) {
       this.play();
     }
   }
@@ -333,9 +342,10 @@ export class BarRaceChart extends BaseSeries {
           const node = this as SVGTextElement;
           const prev = parseFloat(node.getAttribute('data-value') || '0');
           const next = d.value;
+          const maximumFractionDigits = Math.min(3, (String(next).split('.')[1] ?? '').length);
           return (t: number) => {
-            const current = Math.round(prev + (next - prev) * t);
-            node.textContent = current.toLocaleString();
+            const current = t >= 1 ? next : prev + (next - prev) * t;
+            node.textContent = t >= 1 ? next.toLocaleString() : current.toLocaleString(undefined, { maximumFractionDigits });
             node.setAttribute('data-value', String(current));
           };
         });
@@ -492,12 +502,17 @@ export class BarRaceChart extends BaseSeries {
     return { xMin: 0, xMax: 0, yMin: 0, yMax: 0 };
   }
 
-  destroy(): void {
+  private teardownPlayback(): void {
     this.pause();
-    if (this.controlsEl) {
-      this.controlsEl.remove();
-      this.controlsEl = null;
-    }
+    this.controlsEl?.remove();
+    this.controlsEl = null;
+    this.playBtn = null;
+    this.rangeInput = null;
+    this.rangeLabel = null;
+  }
+
+  destroy(): void {
+    this.teardownPlayback();
     super.destroy();
   }
 

@@ -1,4 +1,4 @@
-import { hierarchy, partition, stratify } from 'd3-hierarchy';
+import { partition } from 'd3-hierarchy';
 import { arc as d3Arc } from 'd3-shape';
 import { interpolate } from 'd3-interpolate';
 import { color as d3Color, hsl } from 'd3-color';
@@ -6,6 +6,7 @@ import { select } from 'd3-selection';
 import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
+import { buildTree, findSameNode } from './hierarchyData';
 import { DEFAULT_CHART_TEXT_SIZE, readableTextColor } from '../../utils/chartText';
 import {
   ENTRY_DURATION,
@@ -29,6 +30,8 @@ interface LevelConfig {
 
 export class SunburstChart extends BaseSeries {
   private currentRoot: any = null;
+  /** Data the current drill position belongs to. */
+  private drillData: any[] | null = null;
 
   constructor(config: InternalSeriesConfig) {
     super(config);
@@ -66,6 +69,11 @@ export class SunburstChart extends BaseSeries {
     const fullRoot = this.buildHierarchy(startAngle, angleRange);
     const rootId = (this.config as any).rootId;
     let displayRoot = fullRoot;
+    if (this.currentRoot && this.drillData !== this.data) {
+      this.currentRoot = findSameNode(fullRoot, this.currentRoot);
+      if (this.currentRoot) this.layoutFrom(this.currentRoot, startAngle, angleRange);
+    }
+    this.drillData = this.data;
 
     if (allowTraversing && this.currentRoot) {
       displayRoot = this.currentRoot;
@@ -261,13 +269,7 @@ export class SunburstChart extends BaseSeries {
 
           if (allowTraversing && d.children && d.children.length > 0) {
             self.currentRoot = d;
-            partition().size([angleRange, 1])(self.currentRoot);
-            if (startAngle !== 0) {
-              self.currentRoot.each((n: any) => {
-                n.x0 += startAngle;
-                n.x1 += startAngle;
-              });
-            }
+            self.layoutFrom(d, startAngle, angleRange);
             self.group.selectAll('*').remove();
             self.render();
             return;
@@ -287,47 +289,18 @@ export class SunburstChart extends BaseSeries {
     return false;
   }
 
-  /**
-   * Builds hierarchy from either nested children format or flat id/parent format.
-   */
-  private buildHierarchy(startAngle: number = 0, angleRange: number = 2 * Math.PI): any {
-    const data = this.data;
-    const isFlatFormat = data.length > 0 && ((data[0] as any).id !== undefined || (data[0] as any).parent !== undefined);
-
-    let root: any;
-
-    if (isFlatFormat) {
-      const flatData = data.map(d => ({
-        ...d,
-        id: (d as any).id || d.name || String(data.indexOf(d)),
-        parentId: (d as any).parent || null,
-        value: d.y ?? (d as any).value ?? 1,
-      }));
-
-      const hasRoot = flatData.some(d => !d.parentId || d.parentId === '');
-      if (!hasRoot) {
-        flatData.unshift({ id: '__root__', parentId: null, name: 'Root', value: undefined } as any);
-        flatData.forEach(d => {
-          if (d.id !== '__root__' && (!d.parentId || d.parentId === '')) {
-            d.parentId = '__root__';
-          }
-        });
-      } else {
-        flatData.forEach(d => {
-          if (!d.parentId || d.parentId === '') d.parentId = null;
-        });
-      }
-
-      root = stratify()
-        .id((d: any) => d.id)
-        .parentId((d: any) => d.parentId)
-        (flatData as any);
-
-      root.sum((d: any) => d.children ? 0 : (d.value ?? 0));
-    } else {
-      root = hierarchy({ children: this.prepareNestedData(data) } as any)
-        .sum((d: any) => d.children ? 0 : (d.value || 0));
+  private layoutFrom(node: any, startAngle: number, angleRange: number): void {
+    partition().size([angleRange, 1])(node);
+    if (startAngle !== 0) {
+      node.each((n: any) => {
+        n.x0 += startAngle;
+        n.x1 += startAngle;
+      });
     }
+  }
+
+  private buildHierarchy(startAngle: number = 0, angleRange: number = 2 * Math.PI): any {
+    const root = buildTree(this.data);
 
     partition().size([angleRange, 1])(root);
 
@@ -355,16 +328,6 @@ export class SunburstChart extends BaseSeries {
     }
 
     return root;
-  }
-
-  private prepareNestedData(data: any[]): any[] {
-    return data.map(d => {
-      const item: any = { ...d, value: d.y ?? (d as any).value ?? 1 };
-      if (item.children) {
-        item.children = this.prepareNestedData(item.children);
-      }
-      return item;
-    });
   }
 
   private getMaxDepth(root: any): number {
