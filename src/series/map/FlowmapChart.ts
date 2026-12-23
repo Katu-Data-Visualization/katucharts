@@ -3,6 +3,7 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig } from '../../types/options';
 import { ENTRY_DURATION, HOVER_DURATION, EASE_ENTRY, EASE_HOVER } from '../../core/animationConstants';
+import { arrayMax } from '../../utils/math';
 import { createMapProjection, applyGlobeProjection, isGlobeProjection, pointLonLat } from './mapProjection';
 
 type XY = [number, number];
@@ -70,7 +71,7 @@ export class FlowmapChart extends BaseSeries {
     const animate = this.context.animate;
 
     const weights = this.data.map((p: any) => p.weight ?? p.y ?? p.value ?? 1);
-    const maxWeight = Math.max(...weights, 1);
+    const maxWeight = Math.max(1, arrayMax(weights, 1));
     const baseWidth = cfg.width != null ? (cfg.width <= 1 ? cfg.width * 40 : cfg.width) : 16;
 
     this.data.forEach((point, index) => {

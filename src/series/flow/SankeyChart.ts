@@ -4,6 +4,7 @@ import 'd3-transition';
 import { BaseSeries } from '../BaseSeries';
 import type { InternalSeriesConfig, SankeyNodeOptions, SankeyLevelOptions } from '../../types/options';
 import { DEFAULT_CHART_TEXT_SIZE, fitTextToWidth, measureTextWidth } from '../../utils/chartText';
+import { arrayMax } from '../../utils/math';
 import {
   ENTRY_DURATION,
   HOVER_DURATION,
@@ -69,7 +70,7 @@ export class SankeyChart extends BaseSeries {
       .map((n: any) => typeof n.column === 'number' && Number.isFinite(n.column) ? Math.max(0, Math.floor(n.column)) : null)
       .filter((n: number | null): n is number => n !== null);
     const hasExplicitColumns = rawColumns.length > 0;
-    const maxExplicitColumn = hasExplicitColumns ? Math.max(...rawColumns) : 0;
+    const maxExplicitColumn = hasExplicitColumns ? arrayMax(rawColumns) : 0;
     const baseNodePadding = typeof cfg.nodePadding === 'number'
       ? cfg.nodePadding
       : (isNarrow ? Math.max(4, Math.min(10, plotArea.height / 40)) : 10);

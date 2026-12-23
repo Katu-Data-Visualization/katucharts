@@ -5,6 +5,7 @@ import 'd3-transition';
 import { BaseSeries, staggerDelay, type SeriesContext } from '../BaseSeries';
 import type { InternalSeriesConfig, PointOptions, DataLabelOptions, BorderRadiusOptions } from '../../types/options';
 import { resolveFillPaint } from '../../utils/gradient';
+import { arrayMax } from '../../utils/math';
 import { readableTextColor } from '../../utils/chartText';
 import {
   normalizeDataLabelConfigs,
@@ -839,7 +840,7 @@ export class FunnelChart extends BaseSeries {
     const animate = this.context.animate;
     const totalHeight = plotArea.height * 0.8;
     const segmentHeight = totalHeight / (data.length || 1);
-    const maxValue = Math.max(...data.map(d => d.y ?? 0), 1);
+    const maxValue = Math.max(1, arrayMax(data.map(d => d.y), 1));
     const startY = (plotArea.height - totalHeight) / 2;
     const inactiveOpacity = this.config.states?.inactive?.opacity ?? 0.4;
 
