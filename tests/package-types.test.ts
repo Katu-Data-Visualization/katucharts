@@ -47,6 +47,19 @@ describe('option types', () => {
   }, 60000);
 });
 
+describe('table factory type', () => {
+  it('lets the registered factory be called without a check', () => {
+    expect(typeErrors(`
+      import KatuCharts, { dataTable } from './index';
+      import { DataTableModule } from './datatable';
+      KatuCharts.use(DataTableModule);
+      const data = [{ name: 'Alpha', value: 1.5 }];
+      export const rows: any[] = KatuCharts.dataTable('container', { data }).getData();
+      export const table = dataTable('container', { data });
+    `)).toEqual([]);
+  }, 60000);
+});
+
 describe('package manifest', () => {
   it('lists types first in every export condition and gives require a .cjs file', () => {
     for (const conditions of Object.values(manifest.exports)) {
